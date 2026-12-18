@@ -1,0 +1,7 @@
+{
+  "$schema": "../../../packages/config/schema/roboserver.config.schema.json",
+  "robot": {
+    "id": "robot-1",
+    "name": "PC robot"
+  }
+}

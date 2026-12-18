@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ROBOT · RoboServer</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%23c2410c'/><text x='16' y='23' font-size='20' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>R</text></svg>"
+    />
+  </head>
+  <body class="role-robot">
+    <header class="banner">
+      <div class="role-name">ROBOT</div>
+      <div class="role-desc">
+        This page <strong>is the robot</strong>. It shares this PC's camera and microphone (or screen) with controllers.
+      </div>
+    </header>
+
+    <main>
+      <section class="panel setup">
+        <form id="setup-form">
+          <label>Broker URL <input id="broker-url" required /></label>
+          <label>Robot ID <input id="robot-id" required /></label>
+          <label>Name <input id="robot-name" /></label>
+          <label
+            >Share
+            <select id="source">
+              <option value="camera">Camera + microphone</option>
+              <option value="screen">Screen</option>
+              <option value="none">Nothing (messages only)</option>
+            </select>
+          </label>
+          <button id="start-button" type="submit">Start robot</button>
+          <span id="status" class="status">stopped</span>
+        </form>
+      </section>
+
+      <section class="panel media">
+        <h2>What this robot is sending</h2>
+        <video id="preview" autoplay muted playsinline></video>
+        <h2>Connected controllers</h2>
+        <ul id="sessions" class="list"><li class="empty">None</li></ul>
+      </section>
+
+      <section class="panel terminal-panel">
+        <h2>Messages</h2>
+        <div id="terminal" class="terminal" aria-live="polite"></div>
+        <form id="send-form" class="send-form">
+          <input id="message" placeholder="Message to all connected controllers" autocomplete="off" />
+          <button type="submit">Send</button>
+        </form>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

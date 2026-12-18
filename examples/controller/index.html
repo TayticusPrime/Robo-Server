@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CONTROLLER · RoboServer</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231d4ed8'/><text x='16' y='23' font-size='20' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>C</text></svg>"
+    />
+  </head>
+  <body class="role-controller">
+    <header class="banner">
+      <div class="role-name">CONTROLLER</div>
+      <div class="role-desc">
+        This page <strong>controls and watches</strong> a robot. Video and audio come from the robot page.
+      </div>
+    </header>
+
+    <main>
+      <section class="panel setup">
+        <form id="setup-form">
+          <label>Broker URL <input id="broker-url" required /></label>
+          <label>Name <input id="control-name" /></label>
+          <button id="broker-button" type="submit">Connect to broker</button>
+          <span id="status" class="status">stopped</span>
+        </form>
+        <h2>Robots</h2>
+        <ul id="robots" class="list"><li class="empty">Connect to the broker to see robots</li></ul>
+      </section>
+
+      <section class="panel media">
+        <div class="row">
+          <h2 id="video-title">Robot video</h2>
+          <button id="disconnect-button" class="secondary" type="button" hidden>Disconnect from robot</button>
+        </div>
+        <video id="remote" autoplay playsinline controls></video>
+        <div id="stats" class="stats">Not connected to a robot</div>
+      </section>
+
+      <section class="panel terminal-panel">
+        <h2>Messages</h2>
+        <div id="terminal" class="terminal" aria-live="polite"></div>
+        <form id="send-form" class="send-form">
+          <input id="message" placeholder="Message to the robot" autocomplete="off" />
+          <button type="submit">Send</button>
+        </form>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

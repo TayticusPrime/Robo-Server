@@ -2,7 +2,7 @@
 
 Requirements for the interactions between components, grouped by module so each can be read, changed, and tested on its own. IDs are stable: when a requirement changes, edit it in place; when one is dropped, mark it **Dropped** rather than reusing its ID.
 
-**Status:** **Done** = implemented and checked by running the example and edge cases. **Planned** = agreed but not built. **Backlog** = deferred; see `ai/backlog.md`.
+**Status:** **Done** = implemented and checked by running the examples, the signaling edge cases, and a headless two-browser test of the robot and controller pages. **Planned** = agreed but not built. **Backlog** = deferred; see `ai/backlog.md`.
 
 The protocol is described in [signaling.md](signaling.md).
 
@@ -121,7 +121,7 @@ The protocol is described in [signaling.md](signaling.md).
 | CTL-03 | `connect(robotId)` resolves with a `Session` once the robot accepts, and rejects with the broker's error otherwise. | Done |
 | CTL-04 | A control-node keeps its ID across reconnects, generated once per instance if not supplied. | Done |
 | CTL-05 | The control-node always initiates; robots never start a session. | Done |
-| CTL-06 | Peer-to-peer reconnect according to configuration. | Planned (WebRTC phase) |
+| CTL-06 | Peer-to-peer reconnect according to configuration. | Planned (see PEER-14) |
 
 ## SES: Client session
 
@@ -131,7 +131,28 @@ The protocol is described in [signaling.md](signaling.md).
 | SES-02 | Incoming signals arrive as `signal` events. Signals that arrive before the first listener is attached are held and delivered to it. | Done |
 | SES-03 | `close(reason)` is safe to call more than once and notifies the other party. | Done |
 | SES-04 | A `closed` event reports the reason and who closed it. | Done |
-| SES-05 | WebRTC offer, answer, and ICE exchange over the session. | Planned |
+| SES-05 | WebRTC offer, answer, and ICE exchange over the session (see PEER). | Done |
+
+## PEER: Peer link (WebRTC)
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| PEER-01 | A peer link is built on a session and uses only the session's signal relay for setup. The broker needs no WebRTC knowledge. | Done |
+| PEER-02 | The control-node side always makes the offer; the robot-node side always answers. | Done |
+| PEER-03 | The controller chooses which media kinds to receive (default audio and video). The robot sends its tracks on the matching slots and skips kinds that weren't asked for, with a warning. | Done |
+| PEER-04 | Either side may also send its own media tracks. | Done |
+| PEER-05 | One ordered, reliable JSON data channel, agreed in advance on both sides, opens with the connection. | Done |
+| PEER-06 | `send(data)` delivers any JSON value as a `message` event on the other side. | Done |
+| PEER-07 | `request()` over the data channel waits for the other side's answer, with a default timeout of 10 s. | Done |
+| PEER-08 | ICE candidates trickle; candidates that arrive early are held until the offer or answer is applied. Setup messages are handled strictly in order. | Done |
+| PEER-09 | `ready` resolves when the data channel opens and rejects on timeout (default 15 s), failure, or close. | Done |
+| PEER-10 | Received tracks are collected in one `remoteStream` for display. | Done |
+| PEER-11 | Closing the link closes its session, and the session closing closes the link. | Done |
+| PEER-12 | Connection stats (bitrate, frame rate, resolution, round-trip time, chosen path) are available through `getStats()`. | Done |
+| PEER-13 | ICE servers are configurable; the default is none (same-network connections). | Done |
+| PEER-14 | Automatic recovery of a dropped direct connection (ICE restart). | Planned |
+| PEER-15 | Peer link for Node.js robot-nodes using node-datachannel. | Planned |
+| PEER-16 | Robot can add a kind of media the controller didn't originally ask for (needs the controller to re-offer). | Backlog |
 
 ## CFG: Configuration file
 
@@ -152,5 +173,12 @@ The protocol is described in [signaling.md](signaling.md).
 
 | ID | Requirement | Status |
 | --- | --- | --- |
-| EX-01 | Signaling example: a robot registers; a controller lists robots, connects, sends `hello`, gets a reply, and closes. All three processes read their settings from one config file. | Done |
-| EX-02 | Browser controller receiving a dummy audio-video stream from the robot and exchanging `hello` over the data channel. | Planned |
+| EX-01 | The broker example runs from its own folder and config file. | Done |
+| EX-02 | A robot web page shares this PC's camera and microphone, or screen, or nothing, with each connected controller. | Done |
+| EX-03 | A controller web page lists robots, connects to one, and plays its video and audio. | Done |
+| EX-04 | Both pages have a terminal showing sent and received messages and connection events, and an input box that sends text as a message. | Done |
+| EX-05 | Each page states clearly which role it is: colored banner, page title, and icon (robot orange, controller blue). | Done |
+| EX-06 | The controller page shows live connection stats: state, resolution, frame rate, bitrate, round-trip time, and whether the path is direct. | Done |
+| EX-07 | The controller page can be opened from another device on the network. | Built; not yet tried on a second device |
+| EX-08 | The pages take URL options to start, connect, and send a message automatically, for quick checks. | Done |
+| EX-09 | A Node.js robot example (node-datachannel). | Planned |

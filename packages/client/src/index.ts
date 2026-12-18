@@ -17,6 +17,13 @@ export {
 } from './robot-node.js';
 export { Session, type SessionClosedInfo, type SessionEvents, type SessionState } from './session.js';
 export {
+  PeerLink,
+  type PeerLinkEvents,
+  type PeerLinkOptions,
+  type PeerLinkState,
+  type PeerSignal,
+} from './peer-link.js';
+export {
   ErrorCode,
   RoboServerError,
   type EndpointInfo,

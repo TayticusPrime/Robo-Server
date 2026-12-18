@@ -1,5 +1,5 @@
 /**
- * Starts a broker using the "broker" section of the config file.
+ * Starts the broker using the "broker" section of the config file.
  *   npm run example:broker
  */
 import { parseArgs } from 'node:util';

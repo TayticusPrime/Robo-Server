@@ -5,6 +5,6 @@
     { "path": "packages/config" },
     { "path": "packages/broker" },
     { "path": "packages/client" },
-    { "path": "examples/basic" }
+    { "path": "examples/broker" }
   ]
 }

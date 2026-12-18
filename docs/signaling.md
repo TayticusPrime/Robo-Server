@@ -1,6 +1,6 @@
 # Signaling contract
 
-How robot-nodes, control-nodes, and the broker-server talk to each other before any media flows. This covers registration, discovery, connection requests, and the relay that will carry WebRTC offers, answers, and ICE candidates later.
+How robot-nodes, control-nodes, and the broker-server find each other and set up a direct connection. This covers registration, discovery, connection requests, the relay that carries the WebRTC offer, answer, and ICE candidates, and the peer link that runs once they're exchanged.
 
 Requirements are tracked separately in [requirements.md](requirements.md), and each section here references the requirement IDs it implements.
 
@@ -17,6 +17,7 @@ Requirements are tracked separately in [requirements.md](requirements.md), and e
 - [Presence and reconnection](#presence-and-reconnection)
 - [HTTP endpoints](#http-endpoints)
 - [Library API](#library-api)
+- [Peer link (WebRTC)](#peer-link-webrtc)
 - [Configuration defaults](#configuration-defaults)
 
 ## Components
@@ -25,7 +26,7 @@ Requirements are tracked separately in [requirements.md](requirements.md), and e
 | --- | --- | --- |
 | `@roboserver/protocol` | anywhere | Message types, frame format, error codes, and the request/response helper. No dependencies. |
 | `@roboserver/broker` | Node.js | The broker-server: WebSocket server holding the registry, presence, sessions, and the signal relay. |
-| `@roboserver/client` | browser, Node.js 22+ | `RobotNode` and `ControlNode` classes, plus `Session`. Uses the standard `WebSocket`, so it has no dependencies. |
+| `@roboserver/client` | browser, Node.js 22+ | `RobotNode` and `ControlNode` classes, `Session`, and `PeerLink`. Uses the standard `WebSocket` and `RTCPeerConnection`, so it has no dependencies. `PeerLink` needs a browser for now. |
 | `@roboserver/config` | anywhere (file loading: Node) | Config file schema, validation, and loading. See [configuration.md](configuration.md). |
 
 ```mermaid
@@ -37,14 +38,14 @@ flowchart LR
     B["broker-server<br/>registry · presence · sessions · relay"]
   end
   subgraph Robot side
-    R["RobotNode<br/>(Node)"]
+    R["RobotNode<br/>(browser today; Node later)"]
   end
   C <-- "WebSocket<br/>JSON frames" --> B
   R <-- "WebSocket<br/>JSON frames" --> B
-  C -. "WebRTC peer-to-peer (later)" .- R
+  C <-. "WebRTC peer-to-peer<br/>audio · video · JSON data channel" .-> R
 ```
 
-The broker never carries media or application data. Once WebRTC is added, the session relay carries only the setup messages, and media and data go peer-to-peer.
+The broker never carries media or application data. The session relay carries only the setup messages; media and data go peer-to-peer.
 
 ## Why WebSocket and not REST
 
@@ -88,7 +89,7 @@ sequenceDiagram
     B-->>C: error REJECTED / TIMEOUT
   end
 
-  Note over C,R: Signal relay (later: SDP offer, answer, ICE candidates)
+  Note over C,R: Signal relay (carries the WebRTC offer, answer, and ICE candidates; see Peer link)
   C->>B: request session.signal {sessionId, data}
   B--)R: event session.signal {sessionId, from, data}
   B-->>C: response {}
@@ -408,6 +409,97 @@ Both node classes have:
 `Session` has `id`, `robotId`, `controlId`, `peerId`, `state`, `signal(data)`, `close(reason?)`, and the events `signal` and `closed`. Signals that arrive before a `signal` listener is attached are held and delivered to the first listener.
 
 Options common to both classes: `requestTimeoutMs` (default 10 s), `reconnect` (`enabled`, `initialDelayMs`, `maxDelayMs`, `maxAttempts`), and `WebSocket` (to supply an implementation where there's no global one).
+
+## Peer link (WebRTC)
+
+Implements: PEER-01 to PEER-12.
+
+`PeerLink` turns a session into a direct WebRTC connection with media tracks and one JSON data channel. It uses the session's relay (`session.signal`) for setup and nothing else, so the broker needs no WebRTC knowledge.
+
+### Setup rules
+
+- **The controller always makes the offer**; the robot always answers. Only one side ever offers, so offers never collide ("glare").
+- **The controller decides which media can flow.** Its offer asks to receive audio and video (configurable with `receive`). The robot puts its tracks on the matching slots in its answer. A robot track of a kind the controller didn't ask for isn't sent, and a warning is logged.
+- **One data channel, agreed in advance** on both sides (label `roboserver`, id 0, ordered and reliable). It needs no extra setup messages.
+- **ICE candidates trickle**: each side sends candidates as it finds them. Candidates that arrive before the offer or answer are held, then applied.
+
+### Signal messages
+
+Sent as the `data` of `session.signal`. Any other `data` is left to the application.
+
+```jsonc
+{ "type": "webrtc.description", "description": { "type": "offer", "sdp": "v=0…" } }   // and "answer"
+{ "type": "webrtc.candidate", "candidate": { "candidate": "candidate:…", "sdpMid": "0", "sdpMLineIndex": 0 } }
+```
+
+```mermaid
+sequenceDiagram
+  participant CP as Controller PeerLink
+  participant B as Broker (relay)
+  participant RP as Robot PeerLink
+  Note over CP: PeerLink.open(session, { receive: audio + video })
+  Note over RP: PeerLink.open(session, { localStream })
+  CP->>B: session.signal {webrtc.description: offer}
+  B--)RP: offer
+  Note over RP: attach local tracks to the offered slots
+  RP->>B: session.signal {webrtc.description: answer}
+  B--)CP: answer
+  par both directions
+    CP->>B: webrtc.candidate …
+    B--)RP: candidate
+  and
+    RP->>B: webrtc.candidate …
+    B--)CP: candidate
+  end
+  CP-->RP: ICE + DTLS: direct connection
+  Note over CP,RP: data channel opens (ready resolves) · tracks arrive · broker no longer involved
+```
+
+### Data channel messages
+
+The data channel uses the same frame format as the broker connection ([Wire format](#wire-format)):
+
+- `link.send(data)` sends an event frame `{ "kind": "event", "event": "message", "data": … }`; the other side gets a `message` event.
+- `link.request(method, params, { timeoutMs })` sends a request and waits for the other side's `onRequest` handler to answer. Default timeout 10 s.
+
+The library doesn't define what's inside `data`. The example pages use `{ "type": "message", "text": "…" }`.
+
+### API
+
+```ts
+// Controller
+const session = await control.connect('robot-1');
+const link = PeerLink.open(session, { receive: { audio: true, video: true } });
+video.srcObject = link.remoteStream;
+link.on('message', (data) => { /* … */ });
+await link.ready;              // data channel open
+link.send({ type: 'message', text: 'hello' });
+
+// Robot: open the link as soon as the session arrives, so it sees the offer
+robot.on('session', (session) => {
+  const link = PeerLink.open(session, { localStream: cameraStream });
+  link.on('message', (data) => { /* … */ });
+});
+```
+
+| Member | Description |
+| --- | --- |
+| `PeerLink.open(session, options?)` | Start the connection. Create it right away on both sides. |
+| `ready: Promise<void>` | Resolves when the data channel opens. Rejects on timeout (default 15 s), failure, or close. |
+| `state` | `connecting`, `connected`, `disconnected`, `failed`, or `closed`. |
+| `remoteStream: MediaStream` | Every track received from the other side. Attach it to a `<video>` element. |
+| `isOpen` | True while the data channel is open. |
+| `send(data)` | Send any JSON value. Throws if the channel isn't open. |
+| `request(method, params?, { timeoutMs }?)` | Ask the other side and await its answer. |
+| `onRequest(handler)` | Answer the other side's requests. |
+| `getStats()` | The connection's `RTCStatsReport`: bitrate, frame rate, round-trip time, and the chosen path. |
+| `connection` | The underlying `RTCPeerConnection`. |
+| `close(reason?)` | Close the link and its session. |
+| Events | `state`, `open`, `track`, `message`, `closed` |
+
+Options: `localStream`, `receive` (controller only), `iceServers` (default none, so direct connections on the same network only), `connectTimeoutMs`, `requestTimeoutMs`, and `RTCPeerConnection` (to supply an implementation where there's no global one).
+
+Closing either side closes the session too, and the session closing closes the link. If the direct connection drops, the link reports `disconnected` or `failed`; automatic recovery (ICE restart) isn't built yet.
 
 ## Configuration defaults
 

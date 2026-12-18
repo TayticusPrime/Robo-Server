@@ -1,0 +1,348 @@
+/**
+ * CONTROLLER page: connects to the broker as a control-node, lists robots, opens a peer link
+ * to one, shows its video and audio, and exchanges text messages over the data channel.
+ *
+ * URL options: ?connect=<robot-id> connects to the broker and that robot immediately;
+ * ?send=<text> sends one message as soon as the link opens.
+ */
+import { ControlNode, PeerLink, type EndpointInfo } from '@roboserver/client';
+import { parseConfig, resolveControlConfig, type RoboServerConfig } from '@roboserver/config';
+import { Terminal } from './terminal';
+import './style.css';
+
+const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const setupForm = el<HTMLFormElement>('setup-form');
+const brokerUrlInput = el<HTMLInputElement>('broker-url');
+const nameInput = el<HTMLInputElement>('control-name');
+const brokerButton = el<HTMLButtonElement>('broker-button');
+const statusPill = el<HTMLSpanElement>('status');
+const robotList = el<HTMLUListElement>('robots');
+const videoTitle = el<HTMLHeadingElement>('video-title');
+const disconnectButton = el<HTMLButtonElement>('disconnect-button');
+const video = el<HTMLVideoElement>('remote');
+const statsLine = el<HTMLDivElement>('stats');
+const sendForm = el<HTMLFormElement>('send-form');
+const messageInput = el<HTMLInputElement>('message');
+
+const terminal = new Terminal(el('terminal'));
+const robots = new Map<string, EndpointInfo>();
+const params = new URLSearchParams(location.search);
+
+let fileConfig: RoboServerConfig = {};
+let control: ControlNode | null = null;
+let link: PeerLink | null = null;
+let linkedRobot: EndpointInfo | null = null;
+let statsTimer: ReturnType<typeof setInterval> | undefined;
+let lastVideoBytes: { bytes: number; time: number } | null = null;
+let autoConnectTarget = params.get('connect');
+let autoSendText = params.get('send');
+
+// ---------------------------------------------------------------------------
+// Setup
+// ---------------------------------------------------------------------------
+
+async function loadFileConfig(): Promise<RoboServerConfig> {
+  try {
+    const res = await fetch('./roboserver.config.json');
+    if (!res.ok) return {};
+    return parseConfig(await res.text(), 'roboserver.config.json');
+  } catch (err) {
+    terminal.system(`Config file ignored: ${(err as Error).message}`, 'error');
+    return {};
+  }
+}
+
+function setStatus(text: string): void {
+  statusPill.textContent = text;
+  statusPill.className = `status ${text}`;
+}
+
+// ---------------------------------------------------------------------------
+// Broker
+// ---------------------------------------------------------------------------
+
+async function connectBroker(): Promise<void> {
+  let settings;
+  try {
+    settings = resolveControlConfig(fileConfig, {
+      brokerUrl: brokerUrlInput.value.trim(),
+      name: nameInput.value.trim() || undefined,
+    });
+  } catch (err) {
+    terminal.system((err as Error).message, 'error');
+    return;
+  }
+
+  brokerUrlInput.disabled = nameInput.disabled = true;
+  brokerButton.textContent = 'Disconnect from broker';
+  control = new ControlNode(settings);
+  control.on('state', ({ state }) => {
+    setStatus(state);
+    if (state === 'reconnecting') terminal.system('Lost the broker; reconnecting...', 'error');
+  });
+  control.on('registered', ({ resumed }) => {
+    terminal.system(resumed ? 'Reconnected to the broker' : 'Connected to the broker');
+    void refreshRobots();
+  });
+  control.on('error', ({ error }) => terminal.system(error.message, 'error'));
+  control.on('presence', ({ change, endpoint }) => {
+    if (change === 'removed') robots.delete(endpoint.id);
+    else robots.set(endpoint.id, endpoint);
+    terminal.system(`Robot "${endpoint.name}" is ${change}`);
+    renderRobots();
+    maybeAutoConnect();
+  });
+
+  terminal.system(`Connecting to ${settings.brokerUrl}...`);
+  control.start().catch((err: Error) => {
+    terminal.system(`Broker connection stopped: ${err.message}`, 'error');
+    void disconnectBroker();
+  });
+}
+
+async function disconnectBroker(): Promise<void> {
+  await disconnectRobot();
+  const current = control;
+  control = null;
+  if (current) await current.stop();
+  robots.clear();
+  renderRobots();
+  setStatus('stopped');
+  brokerUrlInput.disabled = nameInput.disabled = false;
+  brokerButton.textContent = 'Connect to broker';
+}
+
+async function refreshRobots(): Promise<void> {
+  if (!control) return;
+  try {
+    const list = await control.listRobots();
+    robots.clear();
+    for (const robot of list) robots.set(robot.id, robot);
+    renderRobots();
+    maybeAutoConnect();
+  } catch (err) {
+    terminal.system(`Could not list robots: ${(err as Error).message}`, 'error');
+  }
+}
+
+function renderRobots(): void {
+  robotList.replaceChildren();
+  if (robots.size === 0) {
+    const li = document.createElement('li');
+    li.className = 'empty';
+    li.textContent = control ? 'No robots registered. Start the robot page.' : 'Connect to the broker to see robots';
+    robotList.append(li);
+    return;
+  }
+  for (const robot of robots.values()) {
+    const li = document.createElement('li');
+    const info = document.createElement('span');
+    const name = document.createElement('span');
+    name.className = 'robot-name';
+    name.textContent = robot.name;
+    const id = document.createElement('span');
+    id.className = 'robot-id';
+    id.textContent = ` ${robot.id} · ${robot.capabilities.join(', ') || 'no capabilities'}`;
+    info.append(name, id);
+
+    const actions = document.createElement('span');
+    actions.className = 'actions';
+    const badge = document.createElement('span');
+    badge.className = `badge ${robot.status}`;
+    badge.textContent = robot.status;
+    const button = document.createElement('button');
+    const isLinked = linkedRobot?.id === robot.id;
+    button.textContent = isLinked ? 'Connected' : 'Connect';
+    button.disabled = isLinked || robot.status !== 'live' || !control;
+    button.addEventListener('click', () => void connectRobot(robot));
+    actions.append(badge, button);
+
+    li.append(info, actions);
+    robotList.append(li);
+  }
+}
+
+function maybeAutoConnect(): void {
+  if (!autoConnectTarget || link) return;
+  const robot = robots.get(autoConnectTarget);
+  if (robot?.status !== 'live') return;
+  autoConnectTarget = null;
+  void connectRobot(robot);
+}
+
+// ---------------------------------------------------------------------------
+// Robot link
+// ---------------------------------------------------------------------------
+
+async function connectRobot(robot: EndpointInfo): Promise<void> {
+  if (!control) return;
+  if (link) await disconnectRobot();
+
+  terminal.system(`Connecting to robot "${robot.name}"...`);
+  let session;
+  try {
+    session = await control.connect(robot.id, { meta: { page: 'controller-example' } });
+  } catch (err) {
+    terminal.system(`Robot "${robot.name}" refused or did not answer: ${(err as Error).message}`, 'error');
+    return;
+  }
+
+  const current = PeerLink.open(session, { receive: { audio: true, video: true } });
+  link = current;
+  linkedRobot = robot;
+  video.srcObject = current.remoteStream;
+  videoTitle.textContent = `Video from "${robot.name}"`;
+  disconnectButton.hidden = false;
+  renderRobots();
+
+  current.on('track', ({ track }) => {
+    terminal.system(`Receiving ${track.kind} from "${robot.name}"`);
+    video.play().catch((err: DOMException) => {
+      // AbortError just means a newer play() superseded this one.
+      if (err.name === 'NotAllowedError') terminal.system('Press play on the video to start it (browser autoplay rule)');
+    });
+  });
+  current.on('state', ({ state }) => terminal.system(`Link with "${robot.name}": ${state}`, state === 'failed' ? 'error' : 'info'));
+  current.on('open', () => {
+    terminal.system(`Data channel with "${robot.name}" open; type below to send messages`);
+    if (autoSendText) {
+      sendMessage(autoSendText);
+      autoSendText = null;
+    }
+  });
+  current.on('message', (data) => terminal.received(`"${robot.name}"`, data));
+  current.on('closed', ({ reason }) => {
+    if (link !== current) return;
+    link = null;
+    linkedRobot = null;
+    video.srcObject = null;
+    videoTitle.textContent = 'Robot video';
+    disconnectButton.hidden = true;
+    stopStats();
+    renderRobots();
+    terminal.system(`Disconnected from robot "${robot.name}" (${reason})`);
+  });
+  current.ready.catch((err: Error) => terminal.system(`Link did not open: ${err.message}`, 'error'));
+  startStats();
+}
+
+async function disconnectRobot(): Promise<void> {
+  if (link) await link.close('controller disconnected');
+}
+
+// ---------------------------------------------------------------------------
+// Stats: what's arriving, and over which path
+// ---------------------------------------------------------------------------
+
+type Stat = Record<string, unknown>;
+
+function startStats(): void {
+  stopStats();
+  lastVideoBytes = null;
+  statsTimer = setInterval(() => void updateStats(), 1000);
+}
+
+function stopStats(): void {
+  if (statsTimer) clearInterval(statsTimer);
+  statsTimer = undefined;
+  statsLine.textContent = 'Not connected to a robot';
+}
+
+async function updateStats(): Promise<void> {
+  if (!link) return;
+  const report = await link.getStats();
+  let inboundVideo: Stat | undefined;
+  let selectedPairId: string | undefined;
+  let fallbackPair: Stat | undefined;
+  report.forEach((s: Stat) => {
+    if (s.type === 'inbound-rtp' && s.kind === 'video') inboundVideo = s;
+    if (s.type === 'transport' && typeof s.selectedCandidatePairId === 'string') selectedPairId = s.selectedCandidatePairId;
+    if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') fallbackPair = s;
+  });
+  const pair: Stat | undefined = (selectedPairId ? report.get(selectedPairId) : undefined) ?? fallbackPair;
+
+  const parts = [`link: ${link.state}`];
+  if (inboundVideo) {
+    const { frameWidth, frameHeight, framesPerSecond, bytesReceived } = inboundVideo as {
+      frameWidth?: number;
+      frameHeight?: number;
+      framesPerSecond?: number;
+      bytesReceived?: number;
+    };
+    if (frameWidth && frameHeight) parts.push(`${frameWidth}×${frameHeight}`);
+    if (framesPerSecond !== undefined) parts.push(`${Math.round(framesPerSecond)} fps`);
+    const now = performance.now();
+    if (bytesReceived !== undefined) {
+      if (lastVideoBytes) {
+        const kbps = ((bytesReceived - lastVideoBytes.bytes) * 8) / (now - lastVideoBytes.time);
+        parts.push(`${Math.round(kbps)} kbps`);
+      }
+      lastVideoBytes = { bytes: bytesReceived, time: now };
+    }
+  } else {
+    parts.push('no video');
+  }
+  if (pair) {
+    const rtt = pair.currentRoundTripTime;
+    if (typeof rtt === 'number') parts.push(`RTT ${Math.round(rtt * 1000)} ms`);
+    const local = report.get(pair.localCandidateId as string) as Stat | undefined;
+    const remote = report.get(pair.remoteCandidateId as string) as Stat | undefined;
+    const types = [local?.candidateType, remote?.candidateType];
+    const relayed = types.includes('relay');
+    parts.push(`path: ${types.map((t) => t ?? '?').join(' ↔ ')} (${relayed ? 'relayed' : 'direct'})`);
+  }
+  statsLine.textContent = parts.join(' · ');
+}
+
+// ---------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------
+
+function sendMessage(text: string): void {
+  if (!link?.isOpen || !linkedRobot) {
+    terminal.system('Not connected to a robot; message not sent', 'error');
+    return;
+  }
+  link.send({ type: 'message', text });
+  terminal.sent(text, `"${linkedRobot.name}"`);
+}
+
+// ---------------------------------------------------------------------------
+// Wiring
+// ---------------------------------------------------------------------------
+
+setupForm.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  if (control) void disconnectBroker();
+  else void connectBroker();
+});
+
+disconnectButton.addEventListener('click', () => void disconnectRobot());
+
+// Fires when frames actually arrive, and again whenever the resolution adapts to the network.
+let lastVideoSize = '';
+video.addEventListener('resize', () => {
+  if (!video.videoWidth) return;
+  const size = `${video.videoWidth}×${video.videoHeight}`;
+  if (size === lastVideoSize) return;
+  terminal.system(lastVideoSize ? `Video resolution now ${size}` : `Video playing: ${size}`);
+  lastVideoSize = size;
+});
+video.addEventListener('emptied', () => {
+  lastVideoSize = '';
+});
+
+sendForm.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const text = messageInput.value.trim();
+  if (!text) return;
+  sendMessage(text);
+  messageInput.value = '';
+});
+
+fileConfig = await loadFileConfig();
+brokerUrlInput.value =
+  fileConfig.control?.brokerUrl ?? fileConfig.client?.brokerUrl ?? `ws://${location.hostname || 'localhost'}:8080`;
+nameInput.value = fileConfig.control?.name ?? '';
+terminal.system('Ready. Press "Connect to broker", then pick a robot.');
+if (autoConnectTarget) void connectBroker();

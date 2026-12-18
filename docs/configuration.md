@@ -32,7 +32,7 @@ Requirements: CFG-01 to CFG-10 in [requirements.md](requirements.md).
 }
 ```
 
-One file can hold every section, so a whole deployment can share one file. Each process reads only the sections it needs. Every key is optional; anything missing uses the default in the tables below. The `$schema` line gives autocomplete, descriptions, and error highlighting in VS Code and other editors. A working example is at [examples/basic/roboserver.config.json](../examples/basic/roboserver.config.json).
+One file can hold every section, so a whole deployment can share one file. Each process reads only the sections it needs. Every key is optional; anything missing uses the default in the tables below. The `$schema` line gives autocomplete, descriptions, and error highlighting in VS Code and other editors. Working examples: [examples/broker/roboserver.config.json](../examples/broker/roboserver.config.json) for the broker, and `public/roboserver.config.json` in [examples/robot](../examples/robot/public/roboserver.config.json) and [examples/controller](../examples/controller/public/roboserver.config.json), which the pages fetch at startup.
 
 ## Sections
 

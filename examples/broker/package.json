@@ -1,0 +1,14 @@
+{
+  "name": "@roboserver/example-broker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Example broker-server. Start this first; the robot and controller pages connect to it.",
+  "type": "module",
+  "scripts": {
+    "start": "node dist/broker.js --config roboserver.config.json"
+  },
+  "dependencies": {
+    "@roboserver/broker": "0.1.0",
+    "@roboserver/config": "0.1.0"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "$schema": "../../../packages/config/schema/roboserver.config.schema.json",
+  "control": {
+    "name": "Controller",
+    "connectTimeoutMs": 15000
+  }
+}

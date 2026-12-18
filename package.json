@@ -8,18 +8,20 @@
     "packages/config",
     "packages/broker",
     "packages/client",
-    "examples/basic"
+    "examples/broker",
+    "examples/robot",
+    "examples/controller"
   ],
   "scripts": {
-    "build": "tsc -b && node packages/config/dist/generate-schema.js",
+    "build": "tsc -b && node packages/config/dist/generate-schema.js && tsc -p examples/robot && tsc -p examples/controller",
     "clean": "tsc -b --clean",
     "check:schema": "node packages/config/dist/generate-schema.js --check",
-    "example:broker": "node examples/basic/dist/broker.js --config examples/basic/roboserver.config.json",
-    "example:robot": "node examples/basic/dist/robot.js --config examples/basic/roboserver.config.json",
-    "example:controller": "node examples/basic/dist/controller.js --config examples/basic/roboserver.config.json"
+    "example:broker": "npm start -w examples/broker",
+    "example:robot": "npm run dev -w examples/robot",
+    "example:controller": "npm run dev -w examples/controller"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

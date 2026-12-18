@@ -1,0 +1,10 @@
+{
+  "$schema": "../../packages/config/schema/roboserver.config.schema.json",
+  "broker": {
+    "port": 8080,
+    "heartbeatIntervalMs": 10000,
+    "graceMs": 30000,
+    "sessionRequestTimeoutMs": 10000,
+    "logLevel": "info"
+  }
+}
