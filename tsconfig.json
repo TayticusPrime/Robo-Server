@@ -1,0 +1,10 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/protocol" },
+    { "path": "packages/config" },
+    { "path": "packages/broker" },
+    { "path": "packages/client" },
+    { "path": "examples/basic" }
+  ]
+}

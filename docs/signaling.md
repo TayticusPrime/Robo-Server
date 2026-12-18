@@ -1,0 +1,424 @@
+# Signaling contract
+
+How robot-nodes, control-nodes, and the broker-server talk to each other before any media flows. This covers registration, discovery, connection requests, and the relay that will carry WebRTC offers, answers, and ICE candidates later.
+
+Requirements are tracked separately in [requirements.md](requirements.md), and each section here references the requirement IDs it implements.
+
+## Contents
+
+- [Components](#components)
+- [Why WebSocket and not REST](#why-websocket-and-not-rest)
+- [Overall flow](#overall-flow)
+- [Wire format](#wire-format)
+- [Broker methods](#broker-methods)
+- [Broker to robot methods](#broker-to-robot-methods)
+- [Events](#events)
+- [Errors](#errors)
+- [Presence and reconnection](#presence-and-reconnection)
+- [HTTP endpoints](#http-endpoints)
+- [Library API](#library-api)
+- [Configuration defaults](#configuration-defaults)
+
+## Components
+
+| Package | Runs in | Role |
+| --- | --- | --- |
+| `@roboserver/protocol` | anywhere | Message types, frame format, error codes, and the request/response helper. No dependencies. |
+| `@roboserver/broker` | Node.js | The broker-server: WebSocket server holding the registry, presence, sessions, and the signal relay. |
+| `@roboserver/client` | browser, Node.js 22+ | `RobotNode` and `ControlNode` classes, plus `Session`. Uses the standard `WebSocket`, so it has no dependencies. |
+| `@roboserver/config` | anywhere (file loading: Node) | Config file schema, validation, and loading. See [configuration.md](configuration.md). |
+
+```mermaid
+flowchart LR
+  subgraph Control side
+    C["ControlNode<br/>(browser or Node)"]
+  end
+  subgraph Broker
+    B["broker-server<br/>registry · presence · sessions · relay"]
+  end
+  subgraph Robot side
+    R["RobotNode<br/>(Node)"]
+  end
+  C <-- "WebSocket<br/>JSON frames" --> B
+  R <-- "WebSocket<br/>JSON frames" --> B
+  C -. "WebRTC peer-to-peer (later)" .- R
+```
+
+The broker never carries media or application data. Once WebRTC is added, the session relay carries only the setup messages, and media and data go peer-to-peer.
+
+## Why WebSocket and not REST
+
+REST works for one part of this: asking "which robots are online?". It falls short for the rest:
+
+1. **The broker must reach the robot first.** When a controller asks to connect, the broker has to tell the robot. Robots are usually behind NAT or firewalls, so the broker can't open an HTTP request to them. With REST the robot would have to poll, which adds delay and load.
+2. **Signaling is a back-and-forth between two parties.** WebRTC setup sends an offer, an answer, and a stream of ICE candidates in both directions, often within milliseconds. Over REST each side would poll for the other's messages.
+3. **Presence needs fast disconnect detection.** A WebSocket closing, or missing a ping, tells the broker immediately that an endpoint is gone. REST would need heartbeat calls and timeouts to infer it.
+4. **Controllers need updates pushed to them.** Presence changes ("robot-1 went offline") arrive as events without polling.
+
+**Decision:** all signaling goes over one WebSocket per endpoint. The broker also offers two read-only HTTP endpoints (`GET /robots`, `GET /health`) for dashboards, scripts, and debugging. They are a convenience, not part of the protocol.
+
+## Overall flow
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant R as RobotNode
+  participant B as Broker
+  participant C as ControlNode
+
+  Note over R,B: Registration
+  R->>B: request register {role: robot, id, name, capabilities, meta}
+  B-->>R: response {endpoint, sessions: [], heartbeatIntervalMs, graceMs}
+  B--)C: event presence {change: live, endpoint: robot}
+
+  Note over C,B: Discovery
+  C->>B: request register {role: control}
+  B-->>C: response {endpoint, sessions: []}
+  C->>B: request robots.list
+  B-->>C: response {robots: [...]}
+
+  Note over C,R: Connection request
+  C->>B: request session.connect {robotId, meta}
+  B->>R: request session.request {session, control, meta}
+  alt robot accepts
+    R-->>B: response {accepted: true}
+    B-->>C: response {sessionId, robotId, controlId}
+  else robot rejects or does not answer
+    R-->>B: error REJECTED (or no answer within 10 s)
+    B-->>C: error REJECTED / TIMEOUT
+  end
+
+  Note over C,R: Signal relay (later: SDP offer, answer, ICE candidates)
+  C->>B: request session.signal {sessionId, data}
+  B--)R: event session.signal {sessionId, from, data}
+  B-->>C: response {}
+  R->>B: request session.signal {sessionId, data}
+  B--)C: event session.signal {sessionId, from, data}
+  B-->>R: response {}
+
+  Note over C,R: Close
+  C->>B: request session.close {sessionId, reason}
+  B--)R: event session.closed {sessionId, reason, by}
+  B-->>C: response {}
+```
+
+Solid arrows are requests, dashed arrows with an open head are events (no reply), and dashed arrows with a filled head are responses.
+
+## Wire format
+
+Implements: PRO-01 to PRO-06.
+
+Every WebSocket message is one JSON text frame. Binary messages are ignored. There are three frame kinds:
+
+```jsonc
+// Request: expects exactly one response with the same id.
+{ "kind": "request", "id": "7", "method": "session.connect", "params": { "robotId": "robot-1" } }
+
+// Successful response.
+{ "kind": "response", "id": "7", "ok": true, "result": { "sessionId": "session-…", "robotId": "robot-1", "controlId": "control-…" } }
+
+// Error response.
+{ "kind": "response", "id": "7", "ok": false, "error": { "code": "UNKNOWN_ROBOT", "message": "No robot 'robot-9' is registered" } }
+
+// Event: one-way, no response.
+{ "kind": "event", "event": "presence", "data": { "change": "live", "endpoint": { … } } }
+```
+
+- Request IDs are chosen by the sender and only need to be unique on that connection.
+- Both sides can send requests. The broker sends `session.request` to robots.
+- Every request has a timeout on the sender's side. Pending requests fail with `CONNECTION_CLOSED` when the socket closes.
+
+## Broker methods
+
+Requests an endpoint sends to the broker. Every method except `register` returns `NOT_REGISTERED` until the connection has registered.
+
+### `register`
+
+Implements: BRK-REG-01 to BRK-REG-07.
+
+Available to: both roles. Must be the first request on a connection.
+
+| Param | Type | Notes |
+| --- | --- | --- |
+| `role` | `"robot"` \| `"control"` | Required. |
+| `id` | string | Required for robots: a stable ID that stays the same across restarts. Optional for controls; the broker generates one if missing. 1-128 characters of letters, digits, `.`, `_`, `:` and `-`. |
+| `name` | string | Display name, 1-200 characters. Defaults to the ID. |
+| `capabilities` | string[] | Free-form tags such as `video`, `audio`, `control`. Up to 64. |
+| `meta` | object | Free-form application data. |
+
+Result:
+
+```jsonc
+{
+  "endpoint": { "id": "robot-1", "role": "robot", "name": "…", "capabilities": ["video"], "meta": {}, "status": "live" },
+  "sessions": [],            // sessions the broker still holds for this ID (after a reconnect inside the grace period)
+  "heartbeatIntervalMs": 10000,
+  "graceMs": 30000
+}
+```
+
+Rules:
+- If the ID is already registered **with the same role**, the newest connection wins. The broker closes the old socket with close code `4001` (Replaced), and that client stops instead of reconnecting.
+- If the ID is registered **with a different role**: `ID_CONFLICT`.
+- Calling `register` twice on one connection: `ALREADY_REGISTERED`.
+
+### `robots.list`
+
+Implements: BRK-DISC-01, BRK-DISC-02.
+
+Available to: control-nodes only (`ROLE_NOT_ALLOWED` otherwise). No params.
+
+Result: `{ "robots": EndpointInfo[] }`, sorted by ID. Includes robots inside their grace period, with `status: "disconnected"`.
+
+### `session.connect`
+
+Implements: BRK-SES-01 to BRK-SES-05.
+
+Available to: control-nodes only.
+
+| Param | Type | Notes |
+| --- | --- | --- |
+| `robotId` | string | Required. |
+| `meta` | object | Passed to the robot's accept handler. |
+
+The broker forwards a `session.request` to the robot and waits up to 10 s. Result: `{ sessionId, robotId, controlId }`.
+
+Errors: `UNKNOWN_ROBOT`, `ROBOT_UNAVAILABLE` (robot disconnected), `REJECTED` (with the robot's reason), `TIMEOUT` (the robot didn't answer).
+
+A control-node may hold several sessions, and a robot may accept sessions from several control-nodes.
+
+### `session.signal`
+
+Implements: BRK-SES-06 to BRK-SES-08.
+
+Available to: either party of the session.
+
+| Param | Type | Notes |
+| --- | --- | --- |
+| `sessionId` | string | Required. |
+| `data` | any JSON | Required. Relayed unchanged. The broker does not read it. |
+
+The broker delivers `data` to the other party as a `session.signal` event, then answers `{}`. Messages between the same two parties arrive in the order they were sent.
+
+Errors: `SESSION_NOT_FOUND` (no such session, or the caller isn't part of it), `SESSION_NOT_ACTIVE` (not accepted yet), `PEER_UNAVAILABLE` (the other party is disconnected).
+
+### `session.close`
+
+Implements: BRK-SES-09.
+
+Available to: either party. Params: `{ sessionId, reason? }`. Result: `{}`. The other party receives `session.closed`.
+
+## Broker to robot methods
+
+### `session.request`
+
+Implements: ROB-02, ROB-03.
+
+The broker asks a robot to accept a session. Params:
+
+```jsonc
+{
+  "session": { "sessionId": "session-…", "robotId": "robot-1", "controlId": "control-…" },
+  "control": { /* EndpointInfo of the requesting control-node */ },
+  "meta": { /* from session.connect */ }
+}
+```
+
+To accept, the robot answers `{ "accepted": true }`. To reject, it answers with error code `REJECTED`; the message is passed to the control-node.
+
+## Events
+
+Implements: BRK-PRES-01 to BRK-PRES-03, BRK-SES-07, BRK-SES-09.
+
+| Event | Sent to | Data |
+| --- | --- | --- |
+| `presence` | all control-nodes | `{ change: "live" \| "disconnected" \| "removed", endpoint: EndpointInfo }`, for robot-nodes only |
+| `session.signal` | the other party | `{ sessionId, from, data }` |
+| `session.closed` | the other party | `{ sessionId, reason, by }`. `by` is an endpoint ID or `"broker"`. |
+
+Session close reasons set by the library: `closed` (default), `stopped` (the client stopped), `expired` (one side no longer knows the session after a reconnect), `peer-removed` (the other party's grace period ran out).
+
+## Errors
+
+Implements: PRO-05.
+
+| Code | Meaning |
+| --- | --- |
+| `BAD_REQUEST` | Malformed request or invalid parameters. |
+| `UNKNOWN_METHOD` | The receiver doesn't implement the method. |
+| `NOT_REGISTERED` | Call `register` first. |
+| `ALREADY_REGISTERED` | This connection already registered. |
+| `ID_CONFLICT` | The ID is in use by another role, or this client was replaced. |
+| `ROLE_NOT_ALLOWED` | The caller's role can't use this method. |
+| `UNKNOWN_ROBOT` | No robot with that ID. |
+| `ROBOT_UNAVAILABLE` | The robot is registered but disconnected. |
+| `SESSION_NOT_FOUND` | No such session for this endpoint. |
+| `SESSION_NOT_ACTIVE` | The session hasn't been accepted yet. |
+| `PEER_UNAVAILABLE` | The other party is disconnected. |
+| `REJECTED` | The robot declined. |
+| `TIMEOUT` | No answer in time. |
+| `CONNECTION_CLOSED` | The connection closed, or isn't open. |
+| `INTERNAL` | Unexpected failure on the remote side. |
+
+These cover connections only. Application errors belong in the data the application sends.
+
+WebSocket close codes the broker uses: `1001` (broker shutting down) and `4001` (replaced by a newer registration with the same ID). A client that closes with `1000` is treated as stopping on purpose.
+
+## Presence and reconnection
+
+Implements: BRK-PRES-01 to BRK-PRES-05, BRK-SES-10 to BRK-SES-12, CLI-03 to CLI-07.
+
+How the broker tracks each endpoint:
+
+```mermaid
+stateDiagram-v2
+  [*] --> live: register
+  live --> disconnected: socket lost or missed heartbeat
+  disconnected --> live: register again with the same ID (sessions kept)
+  disconnected --> removed: grace period expires (sessions closed, reason peer-removed)
+  live --> removed: client stops on purpose (close code 1000)
+  live --> live: same ID registers from a new socket (old socket closed with 4001)
+  removed --> [*]
+```
+
+- The broker pings every connection every `heartbeatIntervalMs`. A connection that misses one full interval is dropped.
+- A dropped endpoint stays listed as `disconnected` for `graceMs`, then is removed. Control-nodes get a `presence` event at each step.
+- Sessions survive a reconnect inside the grace period. Signals to a disconnected party fail with `PEER_UNAVAILABLE` instead of being queued.
+- On every registration the broker returns the sessions it still holds. The client drops local sessions the broker no longer has, and closes sessions the broker has but the client doesn't know about.
+
+How the client library manages its connection:
+
+```mermaid
+stateDiagram-v2
+  [*] --> idle
+  idle --> connecting: start()
+  connecting --> registered: register accepted
+  connecting --> reconnecting: socket closed or register failed
+  registered --> reconnecting: socket closed
+  reconnecting --> registered: register accepted (resumed)
+  reconnecting --> stopped: retries exhausted
+  connecting --> stopped: register refused (BAD_REQUEST, ID_CONFLICT)
+  registered --> stopped: stop() or replaced (4001)
+  reconnecting --> stopped: stop()
+  stopped --> connecting: start()
+```
+
+Reconnect uses exponential backoff with jitter: 500 ms, doubling up to 10 s, unlimited attempts by default.
+
+Drop and resume, end to end:
+
+```mermaid
+sequenceDiagram
+  participant R as RobotNode
+  participant B as Broker
+  participant C as ControlNode
+  Note over R,C: Session s1 is active
+  R--xB: connection lost
+  B--)C: event presence {change: disconnected}
+  C->>B: session.signal {s1}
+  B-->>C: error PEER_UNAVAILABLE
+  Note over R: backoff, then reconnect
+  R->>B: register {id: robot-1}
+  B-->>R: response {sessions: [s1]}
+  B--)C: event presence {change: live}
+  C->>B: session.signal {s1}
+  B--)R: event session.signal {s1}
+```
+
+## HTTP endpoints
+
+Implements: BRK-HTTP-01, BRK-HTTP-02.
+
+Read-only conveniences on the same port as the WebSocket. Both send `Access-Control-Allow-Origin: *`.
+
+| Path | Response |
+| --- | --- |
+| `GET /robots` | `{ "robots": EndpointInfo[] }`, the same data as `robots.list` |
+| `GET /health` | `{ "status": "ok", "endpoints": n, "sessions": n }` |
+
+## Library API
+
+### Broker
+
+```ts
+import { startBroker } from '@roboserver/broker';
+
+const broker = await startBroker({ port: 8080 });
+broker.url;            // 'ws://localhost:8080'
+broker.listRobots();   // EndpointInfo[]
+broker.listSessions(); // SessionInfo[]
+await broker.close();
+```
+
+Command line: `roboserver-broker [--config file.json] [--port 8080] [--host 0.0.0.0] [--grace-ms 30000] [--heartbeat-ms 10000] [--log-level info]`. Flags override the config file.
+
+### RobotNode
+
+```ts
+import { RobotNode } from '@roboserver/client';
+
+const robot = new RobotNode({
+  brokerUrl: 'ws://localhost:8080',
+  id: 'robot-1',                       // stable across restarts
+  name: 'Warehouse bot',
+  capabilities: ['video', 'audio', 'control'],
+  meta: { model: 'x1' },
+  acceptSession: (req) => true,        // or false, or { accept: false, reason: 'busy' }; may be async
+});
+
+robot.on('session', (session) => {
+  session.on('signal', (data) => { /* … */ });
+  session.on('closed', ({ reason, by }) => { /* … */ });
+});
+
+await robot.start();   // resolves when registered; keeps retrying until then
+await robot.stop();
+```
+
+### ControlNode
+
+```ts
+import { ControlNode } from '@roboserver/client';
+
+const control = new ControlNode({ brokerUrl: 'ws://localhost:8080', name: 'Operator' });
+control.on('presence', ({ change, endpoint }) => { /* … */ });
+
+await control.start();
+const robots = await control.listRobots();
+const session = await control.connect('robot-1', { meta: { purpose: 'teleop' } });
+session.on('signal', (data) => { /* … */ });
+await session.signal({ type: 'hello' });
+await session.close();
+await control.stop();
+```
+
+### Shared
+
+Both node classes have:
+
+| Member | Description |
+| --- | --- |
+| `start(): Promise<EndpointInfo>` | Connect and register. |
+| `stop(): Promise<void>` | Close sessions, disconnect, stop reconnecting. |
+| `state` | `idle`, `connecting`, `registered`, `reconnecting`, or `stopped` |
+| `endpoint` | This endpoint as the broker last reported it. |
+| `listSessions(): Session[]` | Open sessions. |
+| `on(event, fn)` | Returns an unsubscribe function. Events: `state`, `registered`, `disconnected`, `error`. |
+
+`Session` has `id`, `robotId`, `controlId`, `peerId`, `state`, `signal(data)`, `close(reason?)`, and the events `signal` and `closed`. Signals that arrive before a `signal` listener is attached are held and delivered to the first listener.
+
+Options common to both classes: `requestTimeoutMs` (default 10 s), `reconnect` (`enabled`, `initialDelayMs`, `maxDelayMs`, `maxAttempts`), and `WebSocket` (to supply an implementation where there's no global one).
+
+## Configuration defaults
+
+All of these can be set in code or in a config file; see [configuration.md](configuration.md).
+
+| Setting | Default | Where |
+| --- | --- | --- |
+| Request timeout | 10 s | client, broker |
+| Robot accept timeout | 10 s | broker (`sessionRequestTimeoutMs`) |
+| `connect()` timeout | 15 s | client; longer than the broker's, so the broker's `TIMEOUT` arrives first |
+| Heartbeat interval | 10 s | broker |
+| Grace period | 30 s | broker |
+| Max message size | 1 MiB | broker |
+| Reconnect backoff | 500 ms to 10 s, unlimited | client |

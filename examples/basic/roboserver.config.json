@@ -1,0 +1,30 @@
+{
+  "$schema": "../../packages/config/schema/roboserver.config.schema.json",
+  "broker": {
+    "port": 8080,
+    "heartbeatIntervalMs": 10000,
+    "graceMs": 30000,
+    "sessionRequestTimeoutMs": 10000,
+    "logLevel": "info"
+  },
+  "client": {
+    "brokerUrl": "ws://localhost:8080",
+    "requestTimeoutMs": 10000,
+    "reconnect": {
+      "enabled": true,
+      "initialDelayMs": 500,
+      "maxDelayMs": 10000
+    }
+  },
+  "robot": {
+    "id": "robot-1",
+    "name": "Demo robot",
+    "capabilities": ["video", "audio", "control"],
+    "meta": { "model": "dummy" }
+  },
+  "control": {
+    "name": "Demo controller",
+    "connectTimeoutMs": 15000,
+    "reconnect": { "maxAttempts": 3 }
+  }
+}

@@ -1,0 +1,156 @@
+# Requirements
+
+Requirements for the interactions between components, grouped by module so each can be read, changed, and tested on its own. IDs are stable: when a requirement changes, edit it in place; when one is dropped, mark it **Dropped** rather than reusing its ID.
+
+**Status:** **Done** = implemented and checked by running the example and edge cases. **Planned** = agreed but not built. **Backlog** = deferred; see `ai/backlog.md`.
+
+The protocol is described in [signaling.md](signaling.md).
+
+## PRO: Protocol and framing
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| PRO-01 | All signaling uses one WebSocket per endpoint, carrying JSON text frames. Binary frames are ignored. | Done |
+| PRO-02 | A frame is a `request`, a `response`, or an `event`. Frames that don't match are dropped and logged. | Done |
+| PRO-03 | Every request gets exactly one response with the same `id`. Either side may send requests. | Done |
+| PRO-04 | Every request has a sender-side timeout (default 10 s). When the connection closes, pending requests fail with `CONNECTION_CLOSED`. | Done |
+| PRO-05 | The library defines a fixed set of connection-level error codes. Application errors are not part of the protocol. | Done |
+| PRO-06 | The protocol package has no runtime dependencies and runs in browsers and Node. | Done |
+| PRO-07 | Protocol versioning and negotiation. | Backlog |
+
+## BRK-REG: Broker registration
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| BRK-REG-01 | An endpoint must `register` before any other method; otherwise `NOT_REGISTERED`. | Done |
+| BRK-REG-02 | Registration declares a role: `robot` or `control`. | Done |
+| BRK-REG-03 | Robots must supply a stable ID. Controls may supply one; otherwise the broker generates it. | Done |
+| BRK-REG-04 | Registration carries a name, capability tags, and free-form metadata, validated for type and size. | Done |
+| BRK-REG-05 | When an ID registers again with the same role, the newest connection wins and the old one is closed with code 4001. | Done |
+| BRK-REG-06 | An ID already registered with a different role is refused with `ID_CONFLICT`. | Done |
+| BRK-REG-07 | The registration result includes the sessions the broker still holds for that ID. | Done |
+| BRK-REG-08 | Authentication of endpoints at registration. | Backlog |
+
+## BRK-DISC: Broker discovery
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| BRK-DISC-01 | Control-nodes can list all registered robot-nodes with their name, capabilities, metadata, and status. | Done |
+| BRK-DISC-02 | Robot-nodes cannot list robots (`ROLE_NOT_ALLOWED`). | Done |
+| BRK-DISC-03 | Discovery filtering by permissions or query. | Backlog |
+
+## BRK-PRES: Broker presence
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| BRK-PRES-01 | The broker pings every connection and drops any that miss a full heartbeat interval. | Done |
+| BRK-PRES-02 | A dropped endpoint is shown as `disconnected` for a grace period, then removed. | Done |
+| BRK-PRES-03 | Control-nodes receive a `presence` event when a robot becomes live, disconnected, or removed. | Done |
+| BRK-PRES-04 | An endpoint that closes its connection normally (code 1000) is removed immediately, with no grace period. | Done |
+| BRK-PRES-05 | The broker does not try to re-establish connections. Endpoints reconnect themselves. | Done |
+
+## BRK-SES: Broker sessions and relay
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| BRK-SES-01 | Only control-nodes can request a session (`session.connect`). | Done |
+| BRK-SES-02 | The broker asks the robot to accept, and returns the robot's decision to the control-node. | Done |
+| BRK-SES-03 | A robot that doesn't answer within the accept timeout (default 10 s) produces `TIMEOUT`. | Done |
+| BRK-SES-04 | Connecting to an unknown robot gives `UNKNOWN_ROBOT`; to a disconnected one, `ROBOT_UNAVAILABLE`. | Done |
+| BRK-SES-05 | Many control-nodes may hold sessions with one robot at the same time. | Done |
+| BRK-SES-06 | Only the two parties of a session can signal on it or close it. | Done |
+| BRK-SES-07 | Signal data is relayed unchanged and in order. The broker doesn't read it. | Done |
+| BRK-SES-08 | Signaling to a disconnected party fails with `PEER_UNAVAILABLE`; nothing is queued. | Done |
+| BRK-SES-09 | Closing a session notifies the other party with the reason and who closed it. | Done |
+| BRK-SES-10 | Sessions survive a party's reconnect inside the grace period. | Done |
+| BRK-SES-11 | When a party is removed, its sessions close with reason `peer-removed`. | Done |
+| BRK-SES-12 | Signals are refused until the robot has accepted the session (`SESSION_NOT_ACTIVE`). | Done |
+| BRK-SES-13 | Authorization: who may connect to which robot. | Backlog |
+| BRK-SES-14 | Rate limiting of signaling and presence. | Backlog |
+
+## BRK-HTTP: Broker HTTP surface
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| BRK-HTTP-01 | `GET /robots` returns the same list as `robots.list`. | Done |
+| BRK-HTTP-02 | `GET /health` returns status and counts. | Done |
+| BRK-HTTP-03 | HTTP endpoints are read-only; all changes go over WebSocket. | Done |
+
+## BRK-OPS: Broker operations
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| BRK-OPS-01 | The broker runs as a single Node process, as a library (`startBroker`) or from the command line. | Done |
+| BRK-OPS-02 | Timeouts, heartbeat, grace period, and message size are configurable in code or the config file (CFG). | Done |
+| BRK-OPS-03 | Logging goes through a replaceable logger, with a minimum level (`logLevel`), and can be turned off. | Done |
+| BRK-OPS-04 | The broker serves as the STUN server. | Planned |
+| BRK-OPS-05 | State kept behind an interface so Redis can be added. | Backlog |
+
+## CLI: Shared client connection (RobotNode and ControlNode)
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| CLI-01 | The client runs in browsers and Node 22+ using the standard `WebSocket`, with no dependencies. A different implementation can be supplied. | Done |
+| CLI-02 | `start()` resolves on the first successful registration. | Done |
+| CLI-03 | After losing the broker, the client reconnects with exponential backoff and jitter, and re-registers with the same ID. | Done |
+| CLI-04 | Reconnect limits are configurable; default is unlimited. | Done |
+| CLI-05 | A client replaced by another connection with the same ID stops and does not reconnect. | Done |
+| CLI-06 | A refused registration (`BAD_REQUEST`, `ID_CONFLICT`) stops the client rather than retrying. | Done |
+| CLI-07 | After each registration the client reconciles sessions with the broker: drop sessions the broker lost, close ones only the broker holds. | Done |
+| CLI-08 | Connection state is observable (`state` property and `state` event). | Done |
+| CLI-09 | `stop()` closes all sessions, then closes the connection normally. | Done |
+| CLI-10 | Errors thrown by application event listeners don't break the library. | Done |
+
+## ROB: Robot-node
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| ROB-01 | A robot-node registers with a stable ID, name, capabilities, and metadata. | Done |
+| ROB-02 | A robot-node decides whether to accept each session request; the default is to accept. The decision may be async. | Done |
+| ROB-03 | A rejection carries a reason that reaches the control-node. | Done |
+| ROB-04 | The application receives a `session` event only after the acceptance has reached the broker, so it can signal straight away. | Done |
+| ROB-05 | A robot-node reconnects to the broker indefinitely by default. | Done |
+| ROB-06 | Identity and state recovery after a hard reboot. | Backlog |
+
+## CTL: Control-node
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| CTL-01 | A control-node lists available robot-nodes. | Done |
+| CTL-02 | A control-node receives presence events for robot-nodes. | Done |
+| CTL-03 | `connect(robotId)` resolves with a `Session` once the robot accepts, and rejects with the broker's error otherwise. | Done |
+| CTL-04 | A control-node keeps its ID across reconnects, generated once per instance if not supplied. | Done |
+| CTL-05 | The control-node always initiates; robots never start a session. | Done |
+| CTL-06 | Peer-to-peer reconnect according to configuration. | Planned (WebRTC phase) |
+
+## SES: Client session
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| SES-01 | `signal(data)` resolves once the broker has relayed the data, and rejects if it couldn't. | Done |
+| SES-02 | Incoming signals arrive as `signal` events. Signals that arrive before the first listener is attached are held and delivered to it. | Done |
+| SES-03 | `close(reason)` is safe to call more than once and notifies the other party. | Done |
+| SES-04 | A `closed` event reports the reason and who closed it. | Done |
+| SES-05 | WebRTC offer, answer, and ICE exchange over the session. | Planned |
+
+## CFG: Configuration file
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| CFG-01 | Broker, robot-node, and control-node settings can be supplied in one JSON file with sections `broker`, `client`, `robot`, and `control`. | Done |
+| CFG-02 | Every key is optional; missing keys use the library defaults. | Done |
+| CFG-03 | Robot and control settings merge in the order: overrides, role section, `client`, defaults. `reconnect` merges key by key. | Done |
+| CFG-04 | Validation reports every problem with its path, including unknown keys, wrong types, and out-of-range values. | Done |
+| CFG-05 | Overrides from code or command-line flags are validated with the same rules, and unset overrides don't erase file values. | Done |
+| CFG-06 | A JSON Schema is published for editor autocomplete, generated from the same spec as the validator. A check detects an out-of-date schema file. | Done |
+| CFG-07 | Defaults in the schema come from the same constants the broker and client use. | Done |
+| CFG-08 | Validation and merging run in browsers. File loading is a separate, Node-only entry point. | Done |
+| CFG-09 | Node file lookup order: explicit path, then `ROBOSERVER_CONFIG`, then `./roboserver.config.json`, then no file. A named file that's missing is an error. | Done |
+| CFG-10 | The broker command line accepts `--config`, and its flags override file values. | Done |
+
+## EX: Examples
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| EX-01 | Signaling example: a robot registers; a controller lists robots, connects, sends `hello`, gets a reply, and closes. All three processes read their settings from one config file. | Done |
+| EX-02 | Browser controller receiving a dummy audio-video stream from the robot and exchanging `hello` over the data channel. | Planned |

@@ -1,0 +1,29 @@
+{
+  "name": "roboserver-workspace",
+  "private": true,
+  "type": "module",
+  "description": "Broker and endpoint libraries for connecting control clients to robots over WebRTC.",
+  "workspaces": [
+    "packages/protocol",
+    "packages/config",
+    "packages/broker",
+    "packages/client",
+    "examples/basic"
+  ],
+  "scripts": {
+    "build": "tsc -b && node packages/config/dist/generate-schema.js",
+    "clean": "tsc -b --clean",
+    "check:schema": "node packages/config/dist/generate-schema.js --check",
+    "example:broker": "node examples/basic/dist/broker.js --config examples/basic/roboserver.config.json",
+    "example:robot": "node examples/basic/dist/robot.js --config examples/basic/roboserver.config.json",
+    "example:controller": "node examples/basic/dist/controller.js --config examples/basic/roboserver.config.json"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.1",
+    "typescript": "^7.0.2"
+  }
+}

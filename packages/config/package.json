@@ -1,0 +1,27 @@
+{
+  "name": "@roboserver/config",
+  "version": "0.1.0",
+  "description": "RoboServer configuration file: schema, validation, and loading. The main entry runs anywhere; './node' adds file loading.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./schema.json": "./schema/roboserver.config.schema.json"
+  },
+  "files": [
+    "dist",
+    "schema"
+  ],
+  "sideEffects": false,
+  "dependencies": {
+    "@roboserver/protocol": "0.1.0"
+  }
+}

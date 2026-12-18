@@ -1,0 +1,254 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RoboServer configuration",
+  "description": "Settings for the RoboServer broker, robot-nodes, and control-nodes. Every key is optional.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Path or URL of this schema, for editor autocomplete."
+    },
+    "broker": {
+      "description": "Broker-server settings.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "port": {
+          "description": "TCP port. 0 picks a free port.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 8080
+        },
+        "host": {
+          "description": "Interface to bind. Omit to listen on all interfaces.",
+          "type": "string",
+          "minLength": 1
+        },
+        "heartbeatIntervalMs": {
+          "description": "Ping interval in milliseconds. A connection that misses one full interval is dropped.",
+          "type": "integer",
+          "minimum": 100,
+          "default": 10000
+        },
+        "graceMs": {
+          "description": "How long a dropped endpoint stays listed as disconnected before removal, in milliseconds.",
+          "type": "integer",
+          "minimum": 0,
+          "default": 30000
+        },
+        "sessionRequestTimeoutMs": {
+          "description": "How long to wait for a robot to accept a session, in milliseconds.",
+          "type": "integer",
+          "minimum": 100,
+          "default": 10000
+        },
+        "maxMessageBytes": {
+          "description": "Largest accepted WebSocket message in bytes.",
+          "type": "integer",
+          "minimum": 1024,
+          "default": 1048576
+        },
+        "logLevel": {
+          "description": "Lowest level that is logged.",
+          "enum": [
+            "debug",
+            "info",
+            "warn",
+            "error",
+            "silent"
+          ],
+          "default": "info"
+        }
+      }
+    },
+    "client": {
+      "description": "Defaults shared by robot-nodes and control-nodes. Values in \"robot\" or \"control\" override these.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "brokerUrl": {
+          "description": "Broker WebSocket URL, e.g. ws://localhost:8080 or wss://broker.example.com.",
+          "type": "string",
+          "pattern": "^wss?:\\/\\/\\S+$"
+        },
+        "requestTimeoutMs": {
+          "description": "Timeout in milliseconds for requests to the broker.",
+          "type": "integer",
+          "minimum": 100,
+          "default": 10000
+        },
+        "reconnect": {
+          "description": "Automatic reconnect to the broker, with exponential backoff and jitter.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Reconnect after losing the broker.",
+              "type": "boolean",
+              "default": true
+            },
+            "initialDelayMs": {
+              "description": "First retry delay in milliseconds. Doubles on each failed attempt.",
+              "type": "integer",
+              "minimum": 0,
+              "default": 500
+            },
+            "maxDelayMs": {
+              "description": "Upper limit on the retry delay in milliseconds.",
+              "type": "integer",
+              "minimum": 0,
+              "default": 10000
+            },
+            "maxAttempts": {
+              "description": "Give up after this many attempts. Omit for unlimited.",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "robot": {
+      "description": "Robot-node settings. Overrides \"client\".",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "brokerUrl": {
+          "description": "Broker WebSocket URL, e.g. ws://localhost:8080 or wss://broker.example.com.",
+          "type": "string",
+          "pattern": "^wss?:\\/\\/\\S+$"
+        },
+        "requestTimeoutMs": {
+          "description": "Timeout in milliseconds for requests to the broker.",
+          "type": "integer",
+          "minimum": 100,
+          "default": 10000
+        },
+        "reconnect": {
+          "description": "Automatic reconnect to the broker, with exponential backoff and jitter.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Reconnect after losing the broker.",
+              "type": "boolean",
+              "default": true
+            },
+            "initialDelayMs": {
+              "description": "First retry delay in milliseconds. Doubles on each failed attempt.",
+              "type": "integer",
+              "minimum": 0,
+              "default": 500
+            },
+            "maxDelayMs": {
+              "description": "Upper limit on the retry delay in milliseconds.",
+              "type": "integer",
+              "minimum": 0,
+              "default": 10000
+            },
+            "maxAttempts": {
+              "description": "Give up after this many attempts. Omit for unlimited.",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "id": {
+          "description": "Stable robot ID. Keep it the same across restarts.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "name": {
+          "description": "Display name. Defaults to the ID.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "capabilities": {
+          "description": "Free-form capability tags, e.g. [\"video\", \"audio\", \"control\"].",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "maxItems": 64
+        },
+        "meta": {
+          "description": "Free-form application data sent with registration.",
+          "type": "object"
+        }
+      }
+    },
+    "control": {
+      "description": "Control-node settings. Overrides \"client\".",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "brokerUrl": {
+          "description": "Broker WebSocket URL, e.g. ws://localhost:8080 or wss://broker.example.com.",
+          "type": "string",
+          "pattern": "^wss?:\\/\\/\\S+$"
+        },
+        "requestTimeoutMs": {
+          "description": "Timeout in milliseconds for requests to the broker.",
+          "type": "integer",
+          "minimum": 100,
+          "default": 10000
+        },
+        "reconnect": {
+          "description": "Automatic reconnect to the broker, with exponential backoff and jitter.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Reconnect after losing the broker.",
+              "type": "boolean",
+              "default": true
+            },
+            "initialDelayMs": {
+              "description": "First retry delay in milliseconds. Doubles on each failed attempt.",
+              "type": "integer",
+              "minimum": 0,
+              "default": 500
+            },
+            "maxDelayMs": {
+              "description": "Upper limit on the retry delay in milliseconds.",
+              "type": "integer",
+              "minimum": 0,
+              "default": 10000
+            },
+            "maxAttempts": {
+              "description": "Give up after this many attempts. Omit for unlimited.",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "id": {
+          "description": "Control-node ID. Omit to generate one per instance.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        },
+        "name": {
+          "description": "Display name. Defaults to the ID.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "meta": {
+          "description": "Free-form application data sent with registration.",
+          "type": "object"
+        },
+        "connectTimeoutMs": {
+          "description": "Default timeout for connect() in milliseconds. Keep it longer than the broker sessionRequestTimeoutMs.",
+          "type": "integer",
+          "minimum": 100,
+          "default": 15000
+        }
+      }
+    }
+  }
+}

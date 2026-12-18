@@ -1,0 +1,21 @@
+{
+  "name": "@roboserver/client",
+  "version": "0.1.0",
+  "description": "RoboServer endpoint clients (robot-node and control-node). Runs in browsers and Node.js 22+.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "dependencies": {
+    "@roboserver/protocol": "0.1.0"
+  }
+}

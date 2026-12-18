@@ -1,0 +1,25 @@
+{
+  "name": "@roboserver/broker",
+  "version": "0.1.0",
+  "description": "RoboServer broker: registration, presence, and signaling relay between robot-nodes and control-nodes.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "roboserver-broker": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@roboserver/config": "0.1.0",
+    "@roboserver/protocol": "0.1.0",
+    "ws": "^8.18.3"
+  }
+}
