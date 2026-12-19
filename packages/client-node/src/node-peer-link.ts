@@ -263,7 +263,11 @@ export class NodePeerLink extends Emitter<NodePeerLinkEvents> {
     if (!isObject(data) || typeof data.type !== 'string' || !data.type.startsWith('webrtc.')) return;
     this.signalQueue = this.signalQueue
       .then(() => this.handleSignal(data as unknown as PeerSignal))
-      .catch((err: Error) => this.fail(err));
+      .catch((err: Error) => {
+        // A failed setup step can't be recovered: close now rather than wait for the timeout.
+        this.fail(err);
+        void this.shutdown(`setup failed: ${err.message}`, true);
+      });
   }
 
   private async handleSignal(signal: PeerSignal): Promise<void> {
@@ -317,14 +321,16 @@ export class NodePeerLink extends Emitter<NodePeerLinkEvents> {
       }
       const first = m.codecs[0];
       if (!first) continue;
-      const fmtp = first.fmtp || undefined;
+      // node-datachannel rejects an explicit undefined profile: pass the argument only when there is one.
       if (m.kind === 'video') {
         const section = new Video(m.mid, 'Inactive');
-        section.addVideoCodec(first.payloadType, first.name, fmtp);
+        if (first.fmtp) section.addVideoCodec(first.payloadType, first.name, first.fmtp);
+        else section.addVideoCodec(first.payloadType, first.name);
         this.tracks.push(this.connection.addTrack(section));
       } else {
         const section = new Audio(m.mid, 'Inactive');
-        section.addAudioCodec(first.payloadType, first.name, fmtp);
+        if (first.fmtp) section.addAudioCodec(first.payloadType, first.name, first.fmtp);
+        else section.addAudioCodec(first.payloadType, first.name);
         this.tracks.push(this.connection.addTrack(section));
       }
     }
@@ -337,7 +343,8 @@ export class NodePeerLink extends Emitter<NodePeerLinkEvents> {
     const ssrc = randomInt(1, 0x7fffffff);
     const cname = `roboserver-${this.session.robotId}`;
     const video = new Video(mid, 'SendOnly');
-    video.addH264Codec(payloadType, fmtp || undefined);
+    if (fmtp) video.addH264Codec(payloadType, fmtp);
+    else video.addH264Codec(payloadType);
     video.addSSRC(ssrc, cname, 'roboserver', 'video');
     const track = this.connection.addTrack(video);
 

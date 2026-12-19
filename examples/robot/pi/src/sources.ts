@@ -153,13 +153,19 @@ export function pickSize(sizes: string[], width: number, height: number): string
 function usbCommand(s: CaptureSettings, log: (m: string) => void): CaptureCommand {
   if (!commandExists('ffmpeg')) throw new Error('USB cameras need ffmpeg: sudo apt install ffmpeg');
   const found = findUsbCameras();
-  const device = s.device ?? found[0]?.device;
-  if (!device) throw new Error('No USB webcam (uvcvideo) found under /dev/video*. Pass --device /dev/videoN if it is there.');
-  const name = found.find((c) => c.device === device)?.name ?? device;
+  const candidates = s.device ? [{ device: s.device, name: found.find((c) => c.device === s.device)?.name ?? s.device }] : found;
+  if (candidates.length === 0) throw new Error('No USB webcam (uvcvideo) found under /dev/video*. Pass --device /dev/videoN if it is there.');
 
-  const listing = spawnSync('ffmpeg', ['-hide_banner', '-f', 'v4l2', '-list_formats', 'all', '-i', device], { encoding: 'utf8', timeout: 10_000 });
-  const formats = parseV4l2Formats(`${listing.stdout ?? ''}\n${listing.stderr ?? ''}`);
-  log(`USB camera "${name}" (${device}) offers: ${formats.map((f) => f.name).join(', ') || 'unknown formats'}`);
+  // Many "H.264" webcams offer MJPEG/YUYV on one device node and H.264 on another (e.g. /dev/video0
+  // and /dev/video2). Check every node and prefer one with H.264, so nothing is encoded here.
+  const probed = candidates.map((c) => {
+    const listing = spawnSync('ffmpeg', ['-hide_banner', '-f', 'v4l2', '-list_formats', 'all', '-i', c.device], { encoding: 'utf8', timeout: 10_000 });
+    const formats = parseV4l2Formats(`${listing.stdout ?? ''}\n${listing.stderr ?? ''}`);
+    log(`USB camera "${c.name}" (${c.device}) offers: ${formats.map((f) => f.name).join(', ') || 'unknown formats'}`);
+    return { ...c, formats };
+  });
+  const chosen = probed.find((p) => p.formats.some((f) => f.name === 'h264')) ?? probed.find((p) => p.formats.length > 0) ?? probed[0]!;
+  const { device, name, formats } = chosen;
 
   const input = (format: string | undefined, size: string): string[] => [
     '-f', 'v4l2',
