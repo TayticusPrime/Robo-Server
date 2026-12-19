@@ -43,12 +43,28 @@ export interface RegisterParams {
   meta?: Meta;
 }
 
+/**
+ * A STUN or TURN server, in the same shape as the WebRTC `RTCIceServer` dictionary.
+ * e.g. `{ urls: "stun:turn.example.com:3478" }` or
+ * `{ urls: "turn:turn.example.com:3478", username: "u", credential: "p" }`.
+ */
+export interface IceServer {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
 export interface RegisterResult {
   endpoint: EndpointInfo;
   /** Sessions the broker still holds for this endpoint (non-empty after a reconnect inside the grace period). */
   sessions: SessionInfo[];
   heartbeatIntervalMs: number;
   graceMs: number;
+  /**
+   * Default STUN/TURN servers for this endpoint's peer connections. May include credentials issued
+   * to this endpoint. Endpoints can add their own on top. Empty when the broker has none.
+   */
+  iceServers: IceServer[];
 }
 
 export interface ListRobotsResult {

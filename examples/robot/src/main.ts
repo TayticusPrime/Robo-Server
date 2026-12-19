@@ -3,7 +3,8 @@
  * and exchanges text messages over the data channel.
  *
  * URL options: ?start starts immediately; ?source=camera|screen|none picks what to share;
- * ?send=<text> sends one message to each controller as its link opens.
+ * ?send=<text> sends one message to each controller as its link opens;
+ * ?relay sends all media through the TURN server (to test it).
  */
 import { PeerLink, RobotNode, type Session } from '@roboserver/client';
 import { parseConfig, resolveRobotConfig, type RoboServerConfig } from '@roboserver/config';
@@ -36,6 +37,7 @@ const controllers = new Map<string, Controller>();
 const pendingNames = new Map<string, string>();
 
 let fileConfig: RoboServerConfig = {};
+const relayOnly = new URLSearchParams(location.search).has('relay');
 let robot: RobotNode | null = null;
 let stream: MediaStream | null = null;
 
@@ -120,9 +122,10 @@ async function start(): Promise<void> {
     setStatus(state);
     if (state === 'reconnecting') terminal.system('Lost the broker; reconnecting...', 'error');
   });
-  robot.on('registered', ({ endpoint, resumed }) =>
-    terminal.system(`${resumed ? 'Re-registered' : 'Registered'} with the broker as "${endpoint.id}"`),
-  );
+  robot.on('registered', ({ endpoint, resumed }) => {
+    terminal.system(`${resumed ? 'Re-registered' : 'Registered'} with the broker as "${endpoint.id}"`);
+    if (robot) terminal.system(`ICE servers: ${describeIceServers(robot.iceServers)}${relayOnly ? ' (relay only)' : ''}`);
+  });
   robot.on('error', ({ error }) => terminal.system(error.message, 'error'));
   robot.on('session', attachSession);
 
@@ -156,7 +159,7 @@ function attachSession(session: Session): void {
   pendingNames.delete(session.id);
 
   // Create the link right away: it consumes the controller's WebRTC offer.
-  const link = PeerLink.open(session, { localStream: stream });
+  const link = PeerLink.open(session, { localStream: stream, iceTransportPolicy: relayOnly ? 'relay' : 'all' });
   controllers.set(session.id, { link, name });
   renderControllers();
 
@@ -243,3 +246,9 @@ const sourceParam = params.get('source');
 if (sourceParam === 'camera' || sourceParam === 'screen' || sourceParam === 'none') sourceSelect.value = sourceParam;
 terminal.system('Ready. Choose what to share and press "Start robot".');
 if (params.has('start')) void start();
+
+/** STUN/TURN URLs in use, without credentials. */
+function describeIceServers(servers: { urls: string | string[] }[]): string {
+  const urls = servers.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
+  return urls.length ? urls.join(', ') : 'none (direct connections on the same network only)';
+}

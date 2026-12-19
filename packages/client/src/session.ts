@@ -1,4 +1,4 @@
-import { ErrorCode, RoboServerError, SessionCloseReason, type Role, type SessionInfo } from '@roboserver/protocol';
+import { ErrorCode, RoboServerError, SessionCloseReason, type IceServer, type Role, type SessionInfo } from '@roboserver/protocol';
 import { Emitter } from './emitter.js';
 
 export interface SessionClosedInfo {
@@ -31,6 +31,8 @@ export class Session extends Emitter<SessionEvents> {
   readonly controlId: string;
   /** Role of the local endpoint in this session. */
   readonly localRole: Role;
+  /** STUN/TURN servers for this session's peer connection: the broker's defaults plus local additions. */
+  readonly iceServers: IceServer[];
 
   private stateValue: SessionState = 'open';
   private readonly buffered: unknown[] = [];
@@ -40,12 +42,14 @@ export class Session extends Emitter<SessionEvents> {
     info: SessionInfo,
     localRole: Role,
     private readonly transport: SessionTransport,
+    iceServers: IceServer[] = [],
   ) {
     super();
     this.id = info.sessionId;
     this.robotId = info.robotId;
     this.controlId = info.controlId;
     this.localRole = localRole;
+    this.iceServers = iceServers;
   }
 
   get state(): SessionState {

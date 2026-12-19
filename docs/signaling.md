@@ -154,7 +154,11 @@ Result:
   "endpoint": { "id": "robot-1", "role": "robot", "name": "…", "capabilities": ["video"], "meta": {}, "status": "live" },
   "sessions": [],            // sessions the broker still holds for this ID (after a reconnect inside the grace period)
   "heartbeatIntervalMs": 10000,
-  "graceMs": 30000
+  "graceMs": 30000,
+  "iceServers": [            // default STUN/TURN servers for this endpoint's peer connections; [] if none
+    { "urls": "stun:turn.example.com:3478" },
+    { "urls": "turn:turn.example.com:3478", "username": "…", "credential": "…" }
+  ]
 }
 ```
 
@@ -162,6 +166,7 @@ Rules:
 - If the ID is already registered **with the same role**, the newest connection wins. The broker closes the old socket with close code `4001` (Replaced), and that client stops instead of reconnecting.
 - If the ID is registered **with a different role**: `ID_CONFLICT`.
 - Calling `register` twice on one connection: `ALREADY_REGISTERED`.
+- `iceServers` comes from the broker's `iceServers` option: a fixed list, or a function called for each registration so the broker can issue per-endpoint TURN credentials (BRK-ICE). Endpoints use it for their peer connections and can add their own servers after it (CLI-11).
 
 ### `robots.list`
 
@@ -344,7 +349,11 @@ Read-only conveniences on the same port as the WebSocket. Both send `Access-Cont
 ```ts
 import { startBroker } from '@roboserver/broker';
 
-const broker = await startBroker({ port: 8080 });
+const broker = await startBroker({
+  port: 8080,
+  // Handed to every endpoint at registration. Can also be (endpoint) => IceServer[].
+  iceServers: [{ urls: 'stun:turn.example.com:3478' }, { urls: 'turn:turn.example.com:3478', username: 'u', credential: 'p' }],
+});
 broker.url;            // 'ws://localhost:8080'
 broker.listRobots();   // EndpointInfo[]
 broker.listSessions(); // SessionInfo[]
@@ -404,11 +413,12 @@ Both node classes have:
 | `state` | `idle`, `connecting`, `registered`, `reconnecting`, or `stopped` |
 | `endpoint` | This endpoint as the broker last reported it. |
 | `listSessions(): Session[]` | Open sessions. |
+| `iceServers` | STUN/TURN servers for peer connections: the broker's, then the local `iceServers` option. |
 | `on(event, fn)` | Returns an unsubscribe function. Events: `state`, `registered`, `disconnected`, `error`. |
 
-`Session` has `id`, `robotId`, `controlId`, `peerId`, `state`, `signal(data)`, `close(reason?)`, and the events `signal` and `closed`. Signals that arrive before a `signal` listener is attached are held and delivered to the first listener.
+`Session` has `id`, `robotId`, `controlId`, `peerId`, `state`, `iceServers` (the node's list when the session opened), `signal(data)`, `close(reason?)`, and the events `signal` and `closed`. Signals that arrive before a `signal` listener is attached are held and delivered to the first listener.
 
-Options common to both classes: `requestTimeoutMs` (default 10 s), `reconnect` (`enabled`, `initialDelayMs`, `maxDelayMs`, `maxAttempts`), and `WebSocket` (to supply an implementation where there's no global one).
+Options common to both classes: `requestTimeoutMs` (default 10 s), `reconnect` (`enabled`, `initialDelayMs`, `maxDelayMs`, `maxAttempts`), `iceServers` (added after the broker's), `useBrokerIceServers` (default true), and `WebSocket` (to supply an implementation where there's no global one).
 
 ## Peer link (WebRTC)
 
@@ -497,7 +507,7 @@ robot.on('session', (session) => {
 | `close(reason?)` | Close the link and its session. |
 | Events | `state`, `open`, `track`, `message`, `closed` |
 
-Options: `localStream`, `receive` (controller only), `iceServers` (default none, so direct connections on the same network only), `connectTimeoutMs`, `requestTimeoutMs`, and `RTCPeerConnection` (to supply an implementation where there's no global one).
+Options: `localStream`, `receive` (controller only), `iceServers` (default `session.iceServers`, i.e. the broker's servers plus local additions; a list here replaces that), `iceTransportPolicy` (`"relay"` forces TURN, handy for testing a TURN server), `connectTimeoutMs`, `requestTimeoutMs`, and `RTCPeerConnection` (to supply an implementation where there's no global one).
 
 Closing either side closes the session too, and the session closing closes the link. If the direct connection drops, the link reports `disconnected` or `failed`; automatic recovery (ICE restart) isn't built yet.
 

@@ -47,6 +47,7 @@ One file can hold every section, so a whole deployment can share one file. Each 
 | `sessionRequestTimeoutMs` | integer ≥ 100 | `10000` | How long to wait for a robot to accept a session. |
 | `maxMessageBytes` | integer ≥ 1024 | `1048576` | Largest accepted WebSocket message. |
 | `logLevel` | `debug` \| `info` \| `warn` \| `error` \| `silent` | `info` | Lowest level that is logged. |
+| `iceServers` | ICE server list, up to 32 | `[]` | STUN/TURN servers handed to every endpoint when it registers. See [ICE servers](#ice-servers). |
 
 ### `client`
 
@@ -60,6 +61,27 @@ Defaults shared by robot-nodes and control-nodes. The same keys in `robot` or `c
 | `reconnect.initialDelayMs` | integer ≥ 0 | `500` | First retry delay; doubles on each failed attempt. |
 | `reconnect.maxDelayMs` | integer ≥ 0 | `10000` | Upper limit on the retry delay. |
 | `reconnect.maxAttempts` | integer ≥ 0 | unlimited | Give up after this many attempts. Omit for unlimited. |
+| `iceServers` | ICE server list, up to 32 | `[]` | STUN/TURN servers added locally, after the broker's. A list in `robot`/`control` replaces the one in `client`. |
+| `useBrokerIceServers` | boolean | `true` | Use the servers the broker provides. `false` uses only the local list. |
+
+### ICE servers
+
+STUN and TURN servers use the WebRTC `RTCIceServer` shape:
+
+```json
+"iceServers": [
+  { "urls": "stun:turn.example.com:3478" },
+  { "urls": ["turn:turn.example.com:3478?transport=udp", "turn:turn.example.com:3478?transport=tcp"], "username": "u", "credential": "p" }
+]
+```
+
+| Key | Type | Description |
+| --- | --- | --- |
+| `urls` | string or non-empty string[] | Required. `stun:`, `stuns:`, `turn:` or `turns:` URLs. |
+| `username` | string | TURN username. |
+| `credential` | string | TURN password. |
+
+Normally only the broker lists them; endpoints receive them when they register. An endpoint's peer connections use the broker's list followed by its own `iceServers`.
 
 ### `robot`
 
@@ -82,6 +104,27 @@ All `client` keys, plus:
 | `name` | string, 1-200 characters | the ID | Display name. |
 | `meta` | object | `{}` | Free-form data sent with registration. |
 | `connectTimeoutMs` | integer ≥ 100 | `15000` | Default timeout for `connect()`. Keep it longer than the broker's `sessionRequestTimeoutMs`, so the broker's `TIMEOUT` error arrives first. |
+
+## Variables (`vars`)
+
+A top-level `vars` object defines named values. Any string elsewhere in the same file can refer to one as `${name}`. Use it for values that repeat, such as the server's address:
+
+```json
+{
+  "vars": { "host": "35.255.170.155" },
+  "client": { "brokerUrl": "ws://${host}:8080" },
+  "broker": {
+    "iceServers": [{ "urls": "stun:${host}:3478" }, { "urls": "turn:${host}:3478", "username": "u", "credential": "p" }]
+  }
+}
+```
+
+- Values must be strings. Names are letters, digits, and `_`, not starting with a digit.
+- References are replaced before validation, so the result is checked like any other value.
+- An undefined `${name}` is a validation error, reported with its path.
+- `$${` gives a literal `${`.
+- Variables belong to one file. Each machine's file defines its own.
+- Keep the host alone in a variable (an IP or a domain name) and write the scheme and port in each URL. That way, moving from `ws://${host}:8080` to `wss://${host}` later only changes the URL.
 
 ## Precedence
 

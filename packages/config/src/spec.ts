@@ -22,8 +22,10 @@ export type FieldSpec =
   | { kind: 'boolean'; description: string; default?: boolean }
   | { kind: 'enum'; description: string; default?: string; values: readonly string[] }
   | { kind: 'stringArray'; description: string; maxItems?: number; itemMaxLength?: number }
+  | { kind: 'stringOrStringArray'; description: string; pattern?: RegExp; patternHint?: string }
   | { kind: 'freeObject'; description: string }
-  | { kind: 'object'; description: string; fields: Record<string, FieldSpec> };
+  | { kind: 'object'; description: string; fields: Record<string, FieldSpec>; required?: readonly string[] }
+  | { kind: 'objectArray'; description: string; item: ObjectSpec; maxItems?: number };
 
 export type ObjectSpec = Extract<FieldSpec, { kind: 'object' }>;
 
@@ -48,6 +50,24 @@ const reconnect: ObjectSpec = {
   },
 };
 
+const iceServer: ObjectSpec = {
+  kind: 'object',
+  description: 'A STUN or TURN server, as in the WebRTC RTCIceServer dictionary.',
+  required: ['urls'],
+  fields: {
+    urls: {
+      kind: 'stringOrStringArray',
+      description: 'Server URL or URLs, e.g. "stun:turn.example.com:3478" or "turn:turn.example.com:3478?transport=udp".',
+      pattern: /^(stuns?|turns?):\S+$/,
+      patternHint: 'a stun:, stuns:, turn: or turns: URL',
+    },
+    username: { kind: 'string', description: 'TURN username.' },
+    credential: { kind: 'string', description: 'TURN password.' },
+  },
+};
+
+const iceServers = (description: string): FieldSpec => ({ kind: 'objectArray', description, item: iceServer, maxItems: 32 });
+
 const clientFields: Record<string, FieldSpec> = {
   brokerUrl: {
     kind: 'string',
@@ -62,6 +82,12 @@ const clientFields: Record<string, FieldSpec> = {
     minimum: 100,
   },
   reconnect,
+  iceServers: iceServers('STUN/TURN servers added locally, after the ones the broker provides.'),
+  useBrokerIceServers: {
+    kind: 'boolean',
+    description: 'Use the STUN/TURN servers the broker provides at registration.',
+    default: true,
+  },
 };
 
 const endpointId = (description: string): FieldSpec => ({
@@ -111,6 +137,7 @@ export const SECTION_SPECS: Record<ConfigSection, ObjectSpec> = {
         default: 'info',
         values: ['debug', 'info', 'warn', 'error', 'silent'],
       },
+      iceServers: iceServers('Default STUN/TURN servers handed to every endpoint when it registers.'),
     },
   },
   client: {

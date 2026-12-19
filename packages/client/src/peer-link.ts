@@ -23,8 +23,13 @@ export interface PeerLinkOptions {
    * The controller always makes the offer, so it decides which media can flow.
    */
   receive?: { audio?: boolean; video?: boolean };
-  /** STUN/TURN servers. Default none: direct connections on the same network only. */
+  /**
+   * STUN/TURN servers. Default: `session.iceServers`, i.e. the broker's defaults plus the client's
+   * local `iceServers`. Passing a list here replaces that.
+   */
   iceServers?: RTCIceServer[];
+  /** `"relay"` uses TURN only (useful to test a TURN server). Default `"all"`. */
+  iceTransportPolicy?: RTCIceTransportPolicy;
   /** Time allowed until the data channel opens. Default 15 s. */
   connectTimeoutMs?: number;
   /** Default timeout for `request()` over the data channel. Default 10 s. */
@@ -103,7 +108,10 @@ export class PeerLink extends Emitter<PeerLinkEvents> {
     const PC = options.RTCPeerConnection ?? (globalThis as { RTCPeerConnection?: typeof RTCPeerConnection }).RTCPeerConnection;
     if (!PC) throw new Error('No RTCPeerConnection available: pass options.RTCPeerConnection');
 
-    const pc = new PC({ iceServers: options.iceServers ?? [] });
+    const pc = new PC({
+      iceServers: options.iceServers ?? session.iceServers,
+      iceTransportPolicy: options.iceTransportPolicy ?? 'all',
+    });
     this.connection = pc;
     this.remoteStream = new MediaStream();
 

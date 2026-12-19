@@ -83,8 +83,18 @@ The protocol is described in [signaling.md](signaling.md).
 | BRK-OPS-01 | The broker runs as a single Node process, as a library (`startBroker`) or from the command line. | Done |
 | BRK-OPS-02 | Timeouts, heartbeat, grace period, and message size are configurable in code or the config file (CFG). | Done |
 | BRK-OPS-03 | Logging goes through a replaceable logger, with a minimum level (`logLevel`), and can be turned off. | Done |
-| BRK-OPS-04 | The broker serves as the STUN server. | Planned |
+| BRK-OPS-04 | The broker serves as the STUN server. | Replaced by BRK-ICE: a TURN server (coturn) runs beside the broker and also answers STUN |
 | BRK-OPS-05 | State kept behind an interface so Redis can be added. | Backlog |
+
+## BRK-ICE: STUN/TURN distribution
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| BRK-ICE-01 | The broker hands default STUN/TURN servers (`iceServers`) to every endpoint in the `register` result. Empty when none are configured. | Done |
+| BRK-ICE-02 | The list is a fixed list (code or config file) or a function called per registration, so the broker can issue per-endpoint TURN credentials. | Done |
+| BRK-ICE-03 | A failing `iceServers` function doesn't block registration: the endpoint gets an empty list and the error is logged. | Done |
+| BRK-ICE-04 | The broker logs the configured STUN/TURN URLs at startup, never the credentials. | Done |
+| BRK-ICE-05 | Time-limited TURN credentials tied to authentication (TURN REST API / shared secret). | Backlog (with auth) |
 
 ## CLI: Shared client connection (RobotNode and ControlNode)
 
@@ -100,6 +110,8 @@ The protocol is described in [signaling.md](signaling.md).
 | CLI-08 | Connection state is observable (`state` property and `state` event). | Done |
 | CLI-09 | `stop()` closes all sessions, then closes the connection normally. | Done |
 | CLI-10 | Errors thrown by application event listeners don't break the library. | Done |
+| CLI-11 | The client uses the broker's STUN/TURN servers by default, followed by locally configured ones. `useBrokerIceServers: false` uses only the local list. Malformed entries from the broker are dropped. | Done |
+| CLI-12 | Each session carries the ICE server list in effect when it opened. | Done |
 
 ## ROB: Robot-node
 
@@ -149,7 +161,8 @@ The protocol is described in [signaling.md](signaling.md).
 | PEER-10 | Received tracks are collected in one `remoteStream` for display. | Done |
 | PEER-11 | Closing the link closes its session, and the session closing closes the link. | Done |
 | PEER-12 | Connection stats (bitrate, frame rate, resolution, round-trip time, chosen path) are available through `getStats()`. | Done |
-| PEER-13 | ICE servers are configurable; the default is none (same-network connections). | Done |
+| PEER-13 | ICE servers default to the session's list (broker plus local); a list passed to `PeerLink.open` replaces it. | Done |
+| PEER-17 | `iceTransportPolicy: "relay"` forces all traffic through TURN, for testing a TURN server. | Done |
 | PEER-14 | Automatic recovery of a dropped direct connection (ICE restart). | Planned |
 | PEER-15 | Peer link for Node.js robot-nodes using node-datachannel. | Planned |
 | PEER-16 | Robot can add a kind of media the controller didn't originally ask for (needs the controller to re-offer). | Backlog |
@@ -168,6 +181,8 @@ The protocol is described in [signaling.md](signaling.md).
 | CFG-08 | Validation and merging run in browsers. File loading is a separate, Node-only entry point. | Done |
 | CFG-09 | Node file lookup order: explicit path, then `ROBOSERVER_CONFIG`, then `./roboserver.config.json`, then no file. A named file that's missing is an error. | Done |
 | CFG-10 | The broker command line accepts `--config`, and its flags override file values. | Done |
+| CFG-12 | A top-level `vars` object defines named string values that any string in the same file can use as `${name}`. Undefined names are validation errors; `$${` gives a literal `${`. | Done |
+| CFG-11 | `iceServers` can be set in the `broker` section (handed out) and in `client`/`robot`/`control` (local additions), with `useBrokerIceServers` to opt out. URLs are checked for `stun:`/`turn:` schemes. | Done |
 
 ## EX: Examples
 
@@ -182,3 +197,6 @@ The protocol is described in [signaling.md](signaling.md).
 | EX-07 | The controller page can be opened from another device on the network. | Built; not yet tried on a second device |
 | EX-08 | The pages take URL options to start, connect, and send a message automatically, for quick checks. | Done |
 | EX-09 | A Node.js robot example (node-datachannel). | Planned |
+| EX-10 | The example broker config lists the deployed STUN/TURN server; the pages show which ICE servers they use. | Done |
+| EX-11 | A script starts the broker and a coturn TURN/STUN server side by side on Linux, generating coturn's config from the broker config. The TURN host may be an IP or a domain name (looked up in DNS). | Built; not yet run on the VM |
+| EX-12 | The pages take `?relay` to force media through TURN. | Done |

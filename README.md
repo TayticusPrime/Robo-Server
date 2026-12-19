@@ -1,66 +1,340 @@
 # RoboServer
 
-Libraries for connecting control clients to robots. A small broker-server handles registration, discovery, and connection setup. Endpoints then talk to each other directly over WebRTC for audio, video, and JSON messages.
+## 1. About
 
-**Status:** prototype. Signaling, WebRTC media, and the JSON data channel work between browsers. A Node.js robot (node-datachannel) is not built yet.
+RoboServer is a set of open-source TypeScript libraries for connecting remote control clients to robots. It adds a remote control and video path to a robot without becoming part of the robot itself.
 
-## Packages
+A small **broker-server** introduces the two sides. After that, the robot and the controller talk to each other directly: video, audio, and JSON messages, peer to peer.
 
-| Package | Description |
-| --- | --- |
-| [`@roboserver/protocol`](packages/protocol) | Message types, frames, error codes, request/response helper, shared defaults. No dependencies. |
-| [`@roboserver/broker`](packages/broker) | The broker-server (Node.js). |
-| [`@roboserver/client`](packages/client) | `RobotNode`, `ControlNode`, `Session`, and `PeerLink` (WebRTC) for browsers; signaling also works in Node.js 22+. |
-| [`@roboserver/config`](packages/config) | Config file schema, validation, and loading. |
+**Status:** prototype.
 
-## Quick start
+- Working between browsers: signaling, WebRTC media, the JSON data channel, and broker-provided STUN/TURN servers.
+- Not built yet: a Node.js robot (node-datachannel) and authentication.
 
 Requires Node.js 22.12 or newer.
+
+More detail:
+
+- [Signaling contract](docs/signaling.md): every method, event, and error, flow diagrams, and the library API.
+- [Configuration file](docs/configuration.md): every setting, precedence, validation, and loading.
+- [Requirements](docs/requirements.md): requirements by module, with status.
+- [Deploying the broker and TURN server](examples/broker/README.md).
+
+## 2. Packages
+
+| Package | Runs in | Description |
+| --- | --- | --- |
+| [`@roboserver/protocol`](packages/protocol) | anywhere | Message types, frames, error codes, request/response helper, shared defaults. No dependencies. |
+| [`@roboserver/broker`](packages/broker) | Node.js | The broker-server: registration, discovery, presence, signaling relay, and handing out STUN/TURN servers. |
+| [`@roboserver/client`](packages/client) | browsers (signaling also in Node.js 22+) | `RobotNode` and `ControlNode` (broker connection), `Session` (signaling), and `PeerLink` (the WebRTC connection). |
+| [`@roboserver/config`](packages/config) | anywhere (file loading in Node.js) | Config file schema, validation, merging, and loading. |
+
+## 3. Architecture
+
+```mermaid
+flowchart LR
+  subgraph Server["Server"]
+    B["Broker-server<br/>(WebSocket)"]
+    T["TURN server<br/>(also answers STUN)"]
+  end
+  R["Robot-node"]
+  C["Control-node"]
+  R -- "register, signaling" --> B
+  C -- "register, discover, signaling" --> B
+  R -. "STUN / TURN" .-> T
+  C -. "STUN / TURN" .-> T
+  R == "WebRTC: video, audio, JSON messages<br/>(direct when possible, else relayed by TURN)" ==> C
+```
+
+There are three roles:
+
+| Role | What it is |
+| --- | --- |
+| **Broker-server** | The central server. It only brokers connections; video and messages never pass through it. |
+| **Robot-node** | Runs on or beside the robot. It registers under a stable ID, accepts connections, and streams its media. |
+| **Control-node** | A remote client, such as a web page. It finds a robot, connects, receives the stream, and sends controls. Several control-nodes can connect to one robot. |
+
+### How it works
+
+1. **Register.** Robot-nodes and control-nodes each open a WebSocket to the broker and register. In reply, the broker sends each one the STUN/TURN servers to use, and keeps track of who is online.
+2. **Discover.** A control-node asks the broker for the robot list and gets live presence updates as robots come and go.
+3. **Connect.** The control-node asks to connect to a robot. The broker asks the robot, which accepts or refuses, and on acceptance opens a **session** between the two.
+4. **Signal.** Over that session, the broker relays WebRTC setup messages between the two sides:
+   - the control-node's **offer**: which media it wants, plus a data channel
+   - the robot's **answer**
+   - **ICE candidates**: the network addresses each side can be reached at
+5. **Connect directly.** The two sides test the candidates and connect peer to peer, or through the TURN server if no direct path works. Video, audio, and messages flow over that connection.
+6. **Keep track.** The broker pings every connection. A dropped endpoint is shown as `disconnected` for a grace period. If it reconnects within that time, it keeps its sessions; otherwise it is removed.
+
+### Connection flow
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant R as Robot-node
+  participant B as Broker-server
+  participant C as Control-node
+  participant T as STUN/TURN server
+
+  Note over R,C: Connection via the broker (WebSocket)
+  R->>B: register {role: robot, id: "robot-1"}
+  B-->>R: registered + iceServers
+  C->>B: register {role: control}
+  B-->>C: registered + iceServers
+  C->>B: robots.list
+  B-->>C: [robot-1 (live)]
+  C->>B: session.connect {robotId: "robot-1"}
+  B->>R: session.request
+  R-->>B: accept
+  B-->>C: session opened {sessionId}
+
+  Note over R,C: WebRTC setup, relayed by the broker (session.signal)
+  C->>B: offer (media wanted + data channel)
+  B->>R: offer
+  R->>B: answer (media attached)
+  B->>C: answer
+  par Each side finds its addresses
+    R->>T: STUN: what's my public address?
+    T-->>R: public address
+  and
+    C->>T: STUN: what's my public address?
+    T-->>C: public address
+  end
+  R->>B: ICE candidates
+  B->>C: ICE candidates
+  C->>B: ICE candidates
+  B->>R: ICE candidates
+
+  Note over R,C: Peer-to-peer connection (broker no longer involved)
+  R->>C: ICE connectivity checks (both directions)
+  alt Direct path works
+    R->>C: video + audio
+    R-)C: data channel: JSON messages (both directions)
+  else No direct path
+    R->>T: media and messages
+    T->>C: relayed
+  end
+```
+
+The broker's part ends with the candidate exchange at step 22. Once the two sides connect, video, audio, and messages go directly between them, or through the TURN server as a fallback. The STUN and candidate exchange really happens alongside the offer and answer ("trickle ICE"), so the connection starts as soon as a working pair is found.
+
+### Technologies
+
+| Technology | Role in RoboServer |
+| --- | --- |
+| **WebSocket** | The connection from each endpoint to the broker. It carries registration, discovery, presence events, and signaling as small JSON request/response/event messages. WebSocket rather than REST is used because the broker must push to endpoints: connection requests, presence changes, relayed signals. |
+| **WebRTC** | The direct robot-to-controller connection, built into browsers. It carries the media tracks (H.264 video to start, plus audio) and one **data channel** for JSON messages. The data channel is ordered and reliable by default, and supports both one-way messages and requests with timeouts. |
+| **ICE** | Interactive Connectivity Establishment, the part of WebRTC that finds a working network path. Each side gathers **candidates**: its local addresses, its public address (via STUN), and a relay address (via TURN). The two sides exchange candidates through the broker, test them in pairs, and use the best pair that works. |
+| **STUN** | A device behind a home router doesn't know its own public address. It asks a STUN server, which replies with the address it sees. That address becomes a candidate other peers can try. STUN is cheap and only helps with discovery; no media passes through it. |
+| **TURN** | When no direct path works, for example on mobile networks or strict firewalls, a TURN server relays the media between the two sides. This costs server bandwidth, so it requires credentials. Every TURN server also answers STUN. |
+
+The broker hands out STUN/TURN servers as part of registration. That keeps the server list and the TURN credentials in one place, and it will later allow short-lived, per-endpoint TURN credentials once authentication exists. Clients can add servers of their own after the broker's.
+
+### Protocol and API
+
+The full reference, covering every method, event, error, and rule, is [docs/signaling.md](docs/signaling.md). The message types are defined in TypeScript in [packages/protocol/src/messages.ts](packages/protocol/src/messages.ts).
+
+**Wire format.** Every message to or from the broker is one JSON text frame of one of three kinds:
+
+```jsonc
+{ "kind": "request",  "id": "7", "method": "session.connect", "params": { "robotId": "robot-1" } }
+{ "kind": "response", "id": "7", "ok": true,  "result": { "sessionId": "session-…", "robotId": "robot-1", "controlId": "control-…" } }
+{ "kind": "response", "id": "7", "ok": false, "error": { "code": "UNKNOWN_ROBOT", "message": "…" } }
+{ "kind": "event", "event": "presence", "data": { "change": "live", "endpoint": { … } } }
+```
+
+Either side can send requests, and every request has a timeout.
+
+**Broker methods and events:**
+
+| Name | Kind | From → to | Purpose |
+| --- | --- | --- | --- |
+| `register` | request | endpoint → broker | Join with a role, ID, name, capabilities. Returns the endpoint info, any surviving sessions, timing settings, and `iceServers`. |
+| `robots.list` | request | control → broker | List robots and their status (`live` or `disconnected`). |
+| `session.connect` | request | control → broker | Ask to connect to a robot. Returns the session. |
+| `session.request` | request | broker → robot | Ask the robot to accept a session. It answers `{ accepted: true }` or the error `REJECTED`. |
+| `session.signal` | request | endpoint → broker | Relay any JSON to the other side of a session. |
+| `session.close` | request | endpoint → broker | End a session. |
+| `presence` | event | broker → controls | A robot became `live`, `disconnected`, or was `removed`. |
+| `session.signal` | event | broker → endpoint | Data relayed from the other side. |
+| `session.closed` | event | broker → endpoint | The session ended, with a reason. |
+
+Errors carry a code such as `UNKNOWN_ROBOT`, `PEER_UNAVAILABLE`, `REJECTED`, or `TIMEOUT`.
+
+**WebRTC setup messages** travel as the `data` of `session.signal`, so the broker needs no WebRTC knowledge:
+
+```jsonc
+{ "type": "webrtc.description", "description": { "type": "offer", "sdp": "…" } }   // or "answer"
+{ "type": "webrtc.candidate",   "candidate": { "candidate": "candidate:…", "sdpMid": "0", "sdpMLineIndex": 0 } }
+```
+
+**Data channel messages** use the same frame format. `link.send(data)` sends a `message` event. `link.request(method, params)` sends a request that the other side answers through `onRequest`. What goes inside `data` is up to the application; the example pages use `{ "type": "message", "text": "…" }`.
+
+**Library API.** A minimal sketch:
+
+```ts
+// Broker (Node.js)
+import { startBroker } from '@roboserver/broker';
+const broker = await startBroker({ port: 8080, iceServers: [{ urls: 'stun:stun.example.com:3478' }] });
+
+// Robot-node (browser)
+import { RobotNode, PeerLink } from '@roboserver/client';
+const robot = new RobotNode({ brokerUrl: 'ws://broker:8080', id: 'robot-1', name: 'My robot' });
+robot.on('session', (session) => {
+  const link = PeerLink.open(session, { localStream: cameraStream });
+  link.on('message', (data) => handleCommand(data));
+});
+await robot.start();
+
+// Control-node (browser)
+import { ControlNode, PeerLink } from '@roboserver/client';
+const control = new ControlNode({ brokerUrl: 'ws://broker:8080' });
+await control.start();
+const robots = await control.listRobots();
+const link = PeerLink.open(await control.connect('robot-1'), { receive: { audio: true, video: true } });
+video.srcObject = link.remoteStream;
+await link.ready;
+link.send({ type: 'message', text: 'hello' });
+```
+
+**Configuration schema.** Settings for the broker, robot-nodes, and control-nodes can live in one JSON file with `broker`, `client`, `robot`, and `control` sections. It's validated against [packages/config/schema/roboserver.config.schema.json](packages/config/schema/roboserver.config.schema.json). Point `$schema` at that file for editor autocomplete. Every setting is described in [docs/configuration.md](docs/configuration.md).
+
+## 4. Provided Example
+
+The example connects a PC's camera and microphone (the "robot") to a remote web page (the "controller"), through a deployed broker and TURN server. Each side also has a terminal for text messages.
+
+Build everything first:
 
 ```sh
 npm install
 npm run build
-
-# In three terminals:
-npm run example:broker        # broker on ws://localhost:8080
-npm run example:robot         # robot page on http://localhost:5173
-npm run example:controller    # controller page on http://localhost:5174
 ```
 
-1. Open **http://localhost:5173**, the orange **ROBOT** page. Choose what to share (camera and microphone, screen, or nothing) and press **Start robot**. Allow camera access when asked.
-2. Open **http://localhost:5174**, the blue **CONTROLLER** page. Press **Connect to broker**, then **Connect** next to the robot.
-3. The robot's video and audio appear on the controller page. Type in either page's message box; messages show up in the other page's terminal.
+### Broker
 
-Each page has a large colored banner saying which one it is.
+[examples/broker](examples/broker) holds the broker and its config, [roboserver.config.json](examples/broker/roboserver.config.json). The config sets the port, timeouts, logging, and the STUN/TURN servers handed to every endpoint (`broker.iceServers`).
 
-### From another device on your network
+**Run locally:**
 
-The controller page is served on your network too. On a phone or second computer, open `http://<this-PC's-IP>:5174`. The broker URL field fills itself in from that address. Windows Firewall may ask to allow Node.js the first time.
+```sh
+npm run example:broker        # ws://localhost:8080
+```
 
-The robot page must stay on this PC at `localhost`, because browsers only allow camera access on `localhost` or `https`.
+#### TURN server
 
-### Handy URL options
+The deployed example runs a TURN server next to the broker, on the same machine. It's [coturn](https://github.com/coturn/coturn), the standard open-source TURN server. coturn also answers STUN, so this one process provides both. It runs as a separate process from the broker, and the broker only tells endpoints where it is.
 
-| Page | Option | Effect |
+| Port | Protocol | Used by |
 | --- | --- | --- |
-| Robot | `?start` | Start right away |
-| Robot | `?source=camera\|screen\|none` | What to share |
-| Robot | `?send=text` | Send one message to each controller when it connects |
-| Controller | `?connect=robot-1` | Connect to the broker and that robot right away |
-| Controller | `?send=text` | Send one message when the link opens |
+| 8080 | TCP | Broker (WebSocket, `/health`, `/robots`) |
+| 3478 | UDP and TCP | coturn: STUN and TURN |
+| 49160–49200 | UDP | coturn: relay ports, one per relayed connection |
 
-## Examples
+The TURN address and password are set in one place, the broker config's `broker.iceServers`:
 
-| Folder | What it is |
+```json
+"iceServers": [
+  { "urls": "stun:<server-ip>:3478" },
+  {
+    "urls": ["turn:<server-ip>:3478?transport=udp", "turn:<server-ip>:3478?transport=tcp"],
+    "username": "roboserver",
+    "credential": "change-me"
+  }
+]
+```
+
+The broker sends this list to every endpoint when it registers. [start.sh](examples/broker/start.sh) builds coturn's own config from the same entries, so the two never disagree.
+
+**What [start.sh](examples/broker/start.sh) does:**
+
+1. Checks that Node.js, coturn (`turnserver`), and the built broker are present.
+2. Finds the machine's private IP (`hostname -I`) and its public IP (the host in the TURN URL, or `PUBLIC_IP`). On servers behind NAT, coturn must be told the public address it is reached at.
+3. Generates a coturn config from `broker.iceServers`, using [src/turn-config.ts](examples/broker/src/turn-config.ts). The config:
+   - sets the port, relay range, and username/password
+   - refuses to relay into private networks, including the VM's own network and the cloud metadata server
+   - caps the number of relayed sessions
+4. Starts coturn and the broker in parallel, with their output prefixed `[turn]` and `[broker]`.
+5. Stops both on Ctrl+C or SIGTERM, and stops the other if either one exits.
+
+Optional settings, as environment variables:
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `BROKER_CONFIG` | `examples/broker/roboserver.config.json` | Config file to use, e.g. a copy outside git holding the real password |
+| `PUBLIC_IP`, `PRIVATE_IP` | detected | Override the detected addresses |
+| `TURN_MIN_PORT`, `TURN_MAX_PORT` | `49160`, `49200` | Relay port range; keep the firewall rule in step |
+
+**Deploy to a server** (the steps use Google Cloud and Ubuntu/Debian):
+
+1. Open the firewall ports in the table above:
+   ```sh
+   gcloud compute firewall-rules create roboserver-broker --direction=INGRESS --allow=tcp:8080 --source-ranges=0.0.0.0/0
+   gcloud compute firewall-rules create roboserver-turn   --direction=INGRESS --allow=udp:3478,tcp:3478 --source-ranges=0.0.0.0/0
+   gcloud compute firewall-rules create roboserver-relay  --direction=INGRESS --allow=udp:49160-49200 --source-ranges=0.0.0.0/0
+   ```
+2. Install coturn, and turn off the system service the package starts. Otherwise it holds port 3478 and `start.sh` can't use it:
+   ```sh
+   sudo apt install -y coturn
+   sudo systemctl disable --now coturn
+   ```
+3. Clone the repo, then run `npm ci && npm run build`.
+4. In the broker config, set `vars.host` to the server's public IP or domain name (the `stun:`/`turn:` URLs use it as `${host}`; a domain is looked up in DNS for coturn) and replace the `change-me` password. Anyone with the password can relay traffic through the server, and `start.sh` warns while the placeholder is still there.
+5. Start both:
+   ```sh
+   chmod +x examples/broker/start.sh   # once, if needed
+   ./examples/broker/start.sh
+   ```
+   To keep it running after logging out, run it in `tmux` or `screen`, or as a systemd service.
+6. Check that `curl http://<server-ip>:8080/health` returns `{"status":"ok",...}`. The broker's startup log lists the STUN/TURN URLs it hands out; it never logs credentials.
+
+**Check the TURN server:** open one of the pages below with `?relay`. All media then goes through TURN, and the controller's stats line should show `path: relay ↔ … (relayed)`. Use `?relay` on one page only.
+
+More detail, including the security status: [examples/broker/README.md](examples/broker/README.md).
+
+### Robot client
+
+[examples/robot](examples/robot) is a web page: the orange **ROBOT** page. It registers as a robot-node and shares this PC's camera and microphone, its screen, or nothing with each controller that connects.
+
+```sh
+npm run example:robot         # http://localhost:5173
+```
+
+1. In [public/roboserver.config.json](examples/robot/public/roboserver.config.json), set `vars.host` to the broker's IP or domain name (`brokerUrl` is `ws://${host}:8080`), or to `localhost` for a local broker. The page reads the file when it loads, and the **Broker URL** field overrides it.
+2. Open **http://localhost:5173**, choose what to share, and press **Start robot**. Allow camera access when asked.
+
+The page shows a preview of what it sends, the connected controllers, and a terminal. A message typed there goes to every connected controller.
+
+The page must be opened at `localhost`, because browsers only allow camera access on `localhost` or `https`.
+
+| URL option | Effect |
 | --- | --- |
-| [examples/broker](examples/broker) | The broker, configured by [roboserver.config.json](examples/broker/roboserver.config.json). |
-| [examples/robot](examples/robot) | Robot web page: shares this PC's camera, microphone, or screen, and has a message terminal. |
-| [examples/controller](examples/controller) | Controller web page: robot list, video and audio, connection stats, and a message terminal. |
+| `?start` | Start right away |
+| `?source=camera\|screen\|none` | What to share |
+| `?send=text` | Send one message to each controller when it connects |
+| `?relay` | Send media only through the TURN server |
 
-The pages read defaults from their own `public/roboserver.config.json`. The form fields on each page override them.
+### Control client
 
-## Documentation
+[examples/controller](examples/controller) is a web page: the blue **CONTROLLER** page. It registers as a control-node, lists robots, and connects to one.
 
-- [Signaling contract](docs/signaling.md): components, flow diagrams, every method, event, and error, the WebRTC peer link, and the library API.
-- [Configuration file](docs/configuration.md): every setting, precedence, validation, and loading in Node and browsers.
-- [Requirements](docs/requirements.md): requirements by module, with status.
+```sh
+npm run example:controller    # http://localhost:5174
+```
+
+1. Set `brokerUrl` in [public/roboserver.config.json](examples/controller/public/roboserver.config.json), as for the robot page.
+2. Open **http://localhost:5174**, press **Connect to broker**, then **Connect** next to the robot.
+
+The page shows:
+
+- the robot's video and audio
+- a live stats line: state, resolution, frame rate, bitrate, round-trip time, and whether the path is direct or relayed
+- a terminal for messages
+- after connecting, the STUN/TURN servers it received
+
+**From another device:** the page is also served on your local network at `http://<this-PC's-IP>:5174`. A controller on a different network can use the deployed broker and TURN server too. It still needs somewhere to load the page from, though, because only this PC's dev server serves it for now.
+
+| URL option | Effect |
+| --- | --- |
+| `?connect=robot-1` | Connect to the broker and that robot right away |
+| `?send=text` | Send one message when the link opens |
+| `?relay` | Send media only through the TURN server |

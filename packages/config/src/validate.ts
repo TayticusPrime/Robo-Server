@@ -62,11 +62,29 @@ function checkField(spec: FieldSpec, value: unknown, path: string, issues: Confi
         }
       });
       return;
+    case 'stringOrStringArray': {
+      const items = typeof value === 'string' ? [value] : Array.isArray(value) ? value : null;
+      if (!items || items.length === 0) return fail('must be a string or a non-empty array of strings');
+      items.forEach((item, i) => {
+        const at = typeof value === 'string' ? path : `${path}[${i}]`;
+        if (typeof item !== 'string') issues.push({ path: at, message: 'must be a string' });
+        else if (spec.pattern && !spec.pattern.test(item)) issues.push({ path: at, message: `must be ${spec.patternHint ?? `a match for ${spec.pattern}`}` });
+      });
+      return;
+    }
     case 'freeObject':
       if (!isObject(value)) fail('must be an object');
       return;
     case 'object':
       checkObject(spec.fields, value, path, issues);
+      if (isObject(value)) {
+        for (const key of spec.required ?? []) if (value[key] === undefined) issues.push({ path: join(path, key), message: 'required' });
+      }
+      return;
+    case 'objectArray':
+      if (!Array.isArray(value)) return fail('must be an array');
+      if (spec.maxItems !== undefined && value.length > spec.maxItems) return fail(`must have at most ${spec.maxItems} items`);
+      value.forEach((item, i) => checkField(spec.item, item, `${path}[${i}]`, issues));
       return;
   }
 }
@@ -93,16 +111,68 @@ function checkObject(
   }
 }
 
-/** Check a whole config object. Returns it typed, or throws ConfigError listing every problem. */
+/** Names allowed in `vars` and in `${name}` references. */
+export const VAR_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const VAR_REFERENCE = /\$(\$)?\{([^}]*)\}/g;
+
+function checkVars(value: unknown, issues: ConfigIssue[]): Record<string, string> {
+  if (value === undefined) return {};
+  if (!isObject(value)) {
+    issues.push({ path: 'vars', message: 'must be an object of string values' });
+    return {};
+  }
+  const vars: Record<string, string> = {};
+  for (const [name, v] of Object.entries(value)) {
+    if (!VAR_NAME_PATTERN.test(name)) {
+      issues.push({ path: `vars.${name}`, message: 'name must be letters, digits or _, not starting with a digit' });
+    } else if (typeof v !== 'string') {
+      issues.push({ path: `vars.${name}`, message: 'must be a string' });
+    } else {
+      vars[name] = v;
+    }
+  }
+  return vars;
+}
+
+/** Replace `${name}` in every string with `vars[name]`. `$${` gives a literal `${`. */
+function expand(value: unknown, vars: Record<string, string>, path: string, issues: ConfigIssue[]): unknown {
+  if (typeof value === 'string') {
+    return value.replace(VAR_REFERENCE, (match: string, escaped: string | undefined, name: string) => {
+      if (escaped) return match.slice(1);
+      const replacement = vars[name];
+      if (replacement !== undefined) return replacement;
+      issues.push({ path, message: `unknown variable "${name}" (define it in "vars")` });
+      return match;
+    });
+  }
+  if (Array.isArray(value)) return value.map((item, i) => expand(item, vars, `${path}[${i}]`, issues));
+  if (isObject(value)) {
+    return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, expand(v, vars, join(path, key), issues)]));
+  }
+  return value;
+}
+
+/**
+ * Check a whole config object. `${name}` references are replaced with values from the top-level
+ * `vars` first. Returns the expanded config, or throws ConfigError listing every problem.
+ */
 export function validateConfig(value: unknown, source?: string): RoboServerConfig {
+  if (!isObject(value)) throw new ConfigError([{ path: '', message: 'must be an object' }], source);
   const issues: ConfigIssue[] = [];
+
+  const vars = checkVars(value.vars, issues);
+  const expanded: Record<string, unknown> = {};
+  for (const [key, v] of Object.entries(value)) {
+    expanded[key] = key === 'vars' || key === '$schema' ? v : expand(v, vars, key, issues);
+  }
+
   const sections = Object.fromEntries(Object.entries(SECTION_SPECS)) as Record<string, FieldSpec>;
-  checkObject(sections, value, '', issues, ['$schema']);
-  if (isObject(value) && value.$schema !== undefined && typeof value.$schema !== 'string') {
+  checkObject(sections, expanded, '', issues, ['$schema', 'vars']);
+  if (expanded.$schema !== undefined && typeof expanded.$schema !== 'string') {
     issues.push({ path: '$schema', message: 'must be a string' });
   }
   if (issues.length > 0) throw new ConfigError(issues, source);
-  return value as RoboServerConfig;
+  return expanded as RoboServerConfig;
 }
 
 /** Check one section, e.g. overrides built from command-line flags. */

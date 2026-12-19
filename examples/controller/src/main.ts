@@ -3,7 +3,8 @@
  * to one, shows its video and audio, and exchanges text messages over the data channel.
  *
  * URL options: ?connect=<robot-id> connects to the broker and that robot immediately;
- * ?send=<text> sends one message as soon as the link opens.
+ * ?send=<text> sends one message as soon as the link opens;
+ * ?relay sends all media through the TURN server (to test it).
  */
 import { ControlNode, PeerLink, type EndpointInfo } from '@roboserver/client';
 import { parseConfig, resolveControlConfig, type RoboServerConfig } from '@roboserver/config';
@@ -36,6 +37,7 @@ let statsTimer: ReturnType<typeof setInterval> | undefined;
 let lastVideoBytes: { bytes: number; time: number } | null = null;
 let autoConnectTarget = params.get('connect');
 let autoSendText = params.get('send');
+const relayOnly = params.has('relay');
 
 // ---------------------------------------------------------------------------
 // Setup
@@ -82,6 +84,7 @@ async function connectBroker(): Promise<void> {
   });
   control.on('registered', ({ resumed }) => {
     terminal.system(resumed ? 'Reconnected to the broker' : 'Connected to the broker');
+    if (control) terminal.system(`ICE servers: ${describeIceServers(control.iceServers)}${relayOnly ? ' (relay only)' : ''}`);
     void refreshRobots();
   });
   control.on('error', ({ error }) => terminal.system(error.message, 'error'));
@@ -187,7 +190,10 @@ async function connectRobot(robot: EndpointInfo): Promise<void> {
     return;
   }
 
-  const current = PeerLink.open(session, { receive: { audio: true, video: true } });
+  const current = PeerLink.open(session, {
+    receive: { audio: true, video: true },
+    iceTransportPolicy: relayOnly ? 'relay' : 'all',
+  });
   link = current;
   linkedRobot = robot;
   video.srcObject = current.remoteStream;
@@ -346,3 +352,9 @@ brokerUrlInput.value =
 nameInput.value = fileConfig.control?.name ?? '';
 terminal.system('Ready. Press "Connect to broker", then pick a robot.');
 if (autoConnectTarget) void connectBroker();
+
+/** STUN/TURN URLs in use, without credentials. */
+function describeIceServers(servers: { urls: string | string[] }[]): string {
+  const urls = servers.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
+  return urls.length ? urls.join(', ') : 'none (direct connections on the same network only)';
+}

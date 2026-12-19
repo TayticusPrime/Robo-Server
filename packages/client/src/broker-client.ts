@@ -8,6 +8,7 @@ import {
   RpcConnection,
   SessionCloseReason,
   type EndpointInfo,
+  type IceServer,
   type RegisterParams,
   type RegisterResult,
   type Role,
@@ -40,6 +41,13 @@ export interface BrokerClientOptions {
   /** Default timeout for requests to the broker. Default 10 s. */
   requestTimeoutMs?: number;
   reconnect?: ReconnectOptions;
+  /**
+   * STUN/TURN servers added locally, after the ones the broker hands out at registration.
+   * Default none.
+   */
+  iceServers?: IceServer[];
+  /** Use the STUN/TURN servers the broker provides. Default true. */
+  useBrokerIceServers?: boolean;
   /** WebSocket implementation. Defaults to the global `WebSocket` (browsers, Node 22+). */
   WebSocket?: WebSocketConstructor;
 }
@@ -74,6 +82,9 @@ export abstract class BrokerClient<Events extends BrokerClientEvents> extends Em
   private readonly requestTimeoutMs: number;
   private readonly reconnect: Required<ReconnectOptions>;
   private readonly WebSocketImpl: WebSocketConstructor | undefined;
+  private readonly localIceServers: IceServer[];
+  private readonly useBrokerIceServers: boolean;
+  private brokerIceServers: IceServer[] = [];
 
   private socket: WebSocket | null = null;
   private rpc: RpcConnection | null = null;
@@ -102,6 +113,17 @@ export abstract class BrokerClient<Events extends BrokerClientEvents> extends Em
       maxAttempts: options.reconnect?.maxAttempts ?? Number.POSITIVE_INFINITY,
     };
     this.WebSocketImpl = options.WebSocket;
+    this.localIceServers = options.iceServers ? options.iceServers.map((s) => ({ ...s })) : [];
+    this.useBrokerIceServers = options.useBrokerIceServers ?? true;
+  }
+
+  /**
+   * STUN/TURN servers for peer connections: the broker's (from the latest registration, unless
+   * `useBrokerIceServers` is false) followed by the local `iceServers` option.
+   */
+  get iceServers(): IceServer[] {
+    const fromBroker = this.useBrokerIceServers ? this.brokerIceServers : [];
+    return [...fromBroker, ...this.localIceServers].map((s) => ({ ...s }));
   }
 
   get state(): ConnectionState {
@@ -144,7 +166,7 @@ export abstract class BrokerClient<Events extends BrokerClientEvents> extends Em
   }
 
   protected createSession(info: SessionInfo): Session {
-    const session = new Session(info, this.role, this.sessionTransport);
+    const session = new Session(info, this.role, this.sessionTransport, this.iceServers);
     this.sessions.set(session.id, session);
     return session;
   }
@@ -232,6 +254,7 @@ export abstract class BrokerClient<Events extends BrokerClientEvents> extends Em
     this.everRegistered = true;
     this.attempts = 0;
     this.endpointValue = result.endpoint;
+    this.brokerIceServers = sanitizeIceServers(result.iceServers);
     this.reconcileSessions(result.sessions);
     this.setState('registered');
     this.emitBase('registered', { endpoint: result.endpoint, resumed });
@@ -309,4 +332,21 @@ export abstract class BrokerClient<Events extends BrokerClientEvents> extends Em
     this.setState('stopped');
     for (const waiter of this.startWaiters.splice(0)) waiter.reject(error);
   }
+}
+
+/** Keep well-formed entries only, so a bad broker reply can't break RTCPeerConnection creation. */
+function sanitizeIceServers(value: unknown): IceServer[] {
+  if (!Array.isArray(value)) return [];
+  const result: IceServer[] = [];
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null) continue;
+    const { urls, username, credential } = item as Record<string, unknown>;
+    const urlList = typeof urls === 'string' ? urls : Array.isArray(urls) && urls.every((u) => typeof u === 'string') ? (urls as string[]) : null;
+    if (!urlList || urlList.length === 0) continue;
+    const server: IceServer = { urls: urlList };
+    if (typeof username === 'string') server.username = username;
+    if (typeof credential === 'string') server.credential = credential;
+    result.push(server);
+  }
+  return result;
 }

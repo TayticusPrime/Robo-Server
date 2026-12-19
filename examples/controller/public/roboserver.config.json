@@ -1,7 +1,11 @@
 {
   "$schema": "../../../packages/config/schema/roboserver.config.schema.json",
+  "vars": {
+    "host": "35.255.170.155"
+  },
   "control": {
     "name": "Controller",
-    "connectTimeoutMs": 15000
+    "connectTimeoutMs": 15000,
+    "brokerUrl": "ws://${host}:8080"
   }
 }

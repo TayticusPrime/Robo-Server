@@ -1,7 +1,11 @@
 {
   "$schema": "../../../packages/config/schema/roboserver.config.schema.json",
+  "vars": {
+    "host": "35.255.170.155"
+  },
   "robot": {
     "id": "robot-1",
-    "name": "PC robot"
+    "name": "PC robot",
+    "brokerUrl": "ws://${host}:8080"
   }
 }

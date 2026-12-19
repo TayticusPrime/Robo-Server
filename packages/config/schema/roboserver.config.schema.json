@@ -9,6 +9,16 @@
       "type": "string",
       "description": "Path or URL of this schema, for editor autocomplete."
     },
+    "vars": {
+      "type": "object",
+      "description": "Named values. Any string in this file can use ${name}, e.g. \"ws://${host}:8080\". Write $${ for a literal ${.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
     "broker": {
       "description": "Broker-server settings.",
       "type": "object",
@@ -60,6 +70,46 @@
             "silent"
           ],
           "default": "info"
+        },
+        "iceServers": {
+          "description": "Default STUN/TURN servers handed to every endpoint when it registers.",
+          "type": "array",
+          "items": {
+            "description": "A STUN or TURN server, as in the WebRTC RTCIceServer dictionary.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "urls": {
+                "description": "Server URL or URLs, e.g. \"stun:turn.example.com:3478\" or \"turn:turn.example.com:3478?transport=udp\".",
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(stuns?|turns?):\\S+$"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(stuns?|turns?):\\S+$"
+                    },
+                    "minItems": 1
+                  }
+                ]
+              },
+              "username": {
+                "description": "TURN username.",
+                "type": "string"
+              },
+              "credential": {
+                "description": "TURN password.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "urls"
+            ]
+          },
+          "maxItems": 32
         }
       }
     },
@@ -107,6 +157,51 @@
               "minimum": 0
             }
           }
+        },
+        "iceServers": {
+          "description": "STUN/TURN servers added locally, after the ones the broker provides.",
+          "type": "array",
+          "items": {
+            "description": "A STUN or TURN server, as in the WebRTC RTCIceServer dictionary.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "urls": {
+                "description": "Server URL or URLs, e.g. \"stun:turn.example.com:3478\" or \"turn:turn.example.com:3478?transport=udp\".",
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(stuns?|turns?):\\S+$"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(stuns?|turns?):\\S+$"
+                    },
+                    "minItems": 1
+                  }
+                ]
+              },
+              "username": {
+                "description": "TURN username.",
+                "type": "string"
+              },
+              "credential": {
+                "description": "TURN password.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "urls"
+            ]
+          },
+          "maxItems": 32
+        },
+        "useBrokerIceServers": {
+          "description": "Use the STUN/TURN servers the broker provides at registration.",
+          "type": "boolean",
+          "default": true
         }
       }
     },
@@ -154,6 +249,51 @@
               "minimum": 0
             }
           }
+        },
+        "iceServers": {
+          "description": "STUN/TURN servers added locally, after the ones the broker provides.",
+          "type": "array",
+          "items": {
+            "description": "A STUN or TURN server, as in the WebRTC RTCIceServer dictionary.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "urls": {
+                "description": "Server URL or URLs, e.g. \"stun:turn.example.com:3478\" or \"turn:turn.example.com:3478?transport=udp\".",
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(stuns?|turns?):\\S+$"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(stuns?|turns?):\\S+$"
+                    },
+                    "minItems": 1
+                  }
+                ]
+              },
+              "username": {
+                "description": "TURN username.",
+                "type": "string"
+              },
+              "credential": {
+                "description": "TURN password.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "urls"
+            ]
+          },
+          "maxItems": 32
+        },
+        "useBrokerIceServers": {
+          "description": "Use the STUN/TURN servers the broker provides at registration.",
+          "type": "boolean",
+          "default": true
         },
         "id": {
           "description": "Stable robot ID. Keep it the same across restarts.",
@@ -226,6 +366,51 @@
               "minimum": 0
             }
           }
+        },
+        "iceServers": {
+          "description": "STUN/TURN servers added locally, after the ones the broker provides.",
+          "type": "array",
+          "items": {
+            "description": "A STUN or TURN server, as in the WebRTC RTCIceServer dictionary.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "urls": {
+                "description": "Server URL or URLs, e.g. \"stun:turn.example.com:3478\" or \"turn:turn.example.com:3478?transport=udp\".",
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(stuns?|turns?):\\S+$"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(stuns?|turns?):\\S+$"
+                    },
+                    "minItems": 1
+                  }
+                ]
+              },
+              "username": {
+                "description": "TURN username.",
+                "type": "string"
+              },
+              "credential": {
+                "description": "TURN password.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "urls"
+            ]
+          },
+          "maxItems": 32
+        },
+        "useBrokerIceServers": {
+          "description": "Use the STUN/TURN servers the broker provides at registration.",
+          "type": "boolean",
+          "default": true
         },
         "id": {
           "description": "Control-node ID. Omit to generate one per instance.",

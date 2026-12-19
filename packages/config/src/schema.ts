@@ -33,10 +33,21 @@ function fieldSchema(spec: FieldSpec): JsonSchema {
         items: { type: 'string', minLength: 1, ...(spec.itemMaxLength !== undefined && { maxLength: spec.itemMaxLength }) },
         ...(spec.maxItems !== undefined && { maxItems: spec.maxItems }),
       };
+    case 'stringOrStringArray': {
+      const str = { type: 'string', ...(spec.pattern && { pattern: spec.pattern.source }) };
+      return { ...base, oneOf: [str, { type: 'array', items: str, minItems: 1 }] };
+    }
     case 'freeObject':
       return { ...base, type: 'object' };
     case 'object':
-      return objectSchema(spec.fields, base);
+      return { ...objectSchema(spec.fields, base), ...(spec.required && { required: [...spec.required] }) };
+    case 'objectArray':
+      return {
+        ...base,
+        type: 'array',
+        items: fieldSchema(spec.item),
+        ...(spec.maxItems !== undefined && { maxItems: spec.maxItems }),
+      };
   }
 }
 
@@ -59,6 +70,12 @@ export function buildConfigJsonSchema(): JsonSchema {
     ...sections,
     properties: {
       $schema: { type: 'string', description: 'Path or URL of this schema, for editor autocomplete.' },
+      vars: {
+        type: 'object',
+        description: 'Named values. Any string in this file can use ${name}, e.g. "ws://${host}:8080". Write $${ for a literal ${.',
+        propertyNames: { pattern: '^[A-Za-z_][A-Za-z0-9_]*$' },
+        additionalProperties: { type: 'string' },
+      },
       ...(sections.properties as JsonSchema),
     },
   };

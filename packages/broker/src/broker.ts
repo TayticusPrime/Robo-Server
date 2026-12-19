@@ -16,6 +16,7 @@ import {
   randomId,
   type ConnectResult,
   type EndpointInfo,
+  type IceServer,
   type ListRobotsResult,
   type PresenceChange,
   type PresenceEvent,
@@ -48,7 +49,15 @@ export interface BrokerOptions {
   logLevel?: LogLevel | 'silent';
   /** Log sink. Pass `false` to silence. Default: console. */
   log?: BrokerLogger | false;
+  /**
+   * Default STUN/TURN servers handed to every endpoint when it registers. Either a fixed list, or a
+   * function called on each registration, e.g. to issue per-endpoint TURN credentials. Default: none.
+   */
+  iceServers?: IceServer[] | IceServerProvider;
 }
+
+/** Returns the STUN/TURN servers for an endpoint that just registered. */
+export type IceServerProvider = (endpoint: EndpointInfo) => IceServer[];
 
 const LEVEL_RANK: Record<LogLevel | 'silent', number> = { debug: 0, info: 1, warn: 2, error: 3, silent: 4 };
 
@@ -103,6 +112,7 @@ class BrokerCore implements Broker {
   private readonly heartbeatIntervalMs: number;
   private readonly graceMs: number;
   private readonly sessionRequestTimeoutMs: number;
+  private readonly iceServers: IceServer[] | IceServerProvider | undefined;
   private readonly log: BrokerLogger;
 
   private readonly server: http.Server;
@@ -118,6 +128,7 @@ class BrokerCore implements Broker {
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
     this.sessionRequestTimeoutMs = options.sessionRequestTimeoutMs ?? DEFAULT_SESSION_REQUEST_TIMEOUT_MS;
+    this.iceServers = options.iceServers;
     const sink = options.log === false ? null : (options.log ?? consoleLogger);
     const minRank = LEVEL_RANK[options.logLevel ?? 'info'];
     this.log = (level, message, data) => {
@@ -161,6 +172,13 @@ class BrokerCore implements Broker {
         this.boundHost = host && host !== '0.0.0.0' && host !== '::' ? host : 'localhost';
         this.heartbeatTimer = setInterval(() => this.heartbeat(), this.heartbeatIntervalMs);
         this.log('info', `listening on ${this.url}`);
+        if (Array.isArray(this.iceServers)) {
+          // URLs only: credentials stay out of the log.
+          const urls = this.iceServers.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
+          this.log('info', urls.length ? 'ICE servers for endpoints' : 'no ICE servers configured', { urls });
+        } else if (this.iceServers) {
+          this.log('info', 'ICE servers for endpoints come from a provider function');
+        }
         resolve();
       });
     });
@@ -363,7 +381,24 @@ class BrokerCore implements Broker {
       sessions,
       heartbeatIntervalMs: this.heartbeatIntervalMs,
       graceMs: this.graceMs,
+      iceServers: this.iceServersFor(info),
     };
+  }
+
+  private iceServersFor(info: EndpointInfo): IceServer[] {
+    const source = this.iceServers;
+    if (!source) return [];
+    if (Array.isArray(source)) return source.map((s) => ({ ...s }));
+    try {
+      return source(copyInfo(info));
+    } catch (err) {
+      // A failing provider should not block registration; the endpoint can still connect directly.
+      this.log('error', 'iceServers provider failed; registering without ICE servers', {
+        id: info.id,
+        error: (err as Error).message,
+      });
+      return [];
+    }
   }
 
   private async connect(control: EndpointRecord, params: unknown): Promise<ConnectResult> {

@@ -28,6 +28,7 @@ export {
   RoboServerError,
   type EndpointInfo,
   type EndpointStatus,
+  type IceServer,
   type Meta,
   type PresenceChange,
   type PresenceEvent,

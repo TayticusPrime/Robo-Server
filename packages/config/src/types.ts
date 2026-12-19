@@ -13,11 +13,22 @@ export interface ReconnectConfig {
   maxAttempts?: number;
 }
 
+/** A STUN or TURN server, as in the WebRTC RTCIceServer dictionary. */
+export interface IceServerConfig {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
 /** Settings shared by robot-nodes and control-nodes. */
 export interface ClientConfig {
   brokerUrl?: string;
   requestTimeoutMs?: number;
   reconnect?: ReconnectConfig;
+  /** Added after the broker's servers. */
+  iceServers?: IceServerConfig[];
+  /** Default true. */
+  useBrokerIceServers?: boolean;
 }
 
 export interface RobotConfig extends ClientConfig {
@@ -42,11 +53,18 @@ export interface BrokerConfig {
   sessionRequestTimeoutMs?: number;
   maxMessageBytes?: number;
   logLevel?: ConfigLogLevel;
+  /** Handed to every endpoint at registration. */
+  iceServers?: IceServerConfig[];
 }
 
 export interface RoboServerConfig {
   /** Path or URL of the JSON Schema, for editor autocomplete. Ignored at runtime. */
   $schema?: string;
+  /**
+   * Named values used as `${name}` in any string in this file, e.g. `"host": "robots.example.com"`
+   * with `"brokerUrl": "ws://${host}:8080"`. Replaced when the file is validated.
+   */
+  vars?: Record<string, string>;
   broker?: BrokerConfig;
   /** Defaults for both `robot` and `control`. */
   client?: ClientConfig;
