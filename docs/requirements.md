@@ -200,7 +200,8 @@ The protocol is described in [signaling.md](signaling.md).
 | EX-07 | The controller page can be opened from another device on the network. | Built; not yet tried on a second device |
 | EX-08 | The pages take URL options to start, connect, and send a message automatically, for quick checks. | Done |
 | EX-09 | A Raspberry Pi robot example in Node.js (`examples/robot/pi`): streams the Pi camera (rpicam-vid or libcamera-vid, H.264, no audio) to every controller and repeats back any message. | Built; tested with an ffmpeg H.264 source, direct and through the deployed TURN server; not yet run on a Pi |
-| EX-14 | The Pi camera runs once for all controllers, starts with the first and stops 10 s after the last, and restarts if it exits while in use. | Built |
+| EX-14 | The Pi camera runs once for all controllers, starts with the first and stops 10 s after the last, and restarts if it exits while in use, with increasing delays, giving up after 3 failed starts in a row until the next controller connects. | Built |
+| EX-16 | The Pi example supports USB webcams (V4L2) through ffmpeg: it passes the camera's own H.264 through when offered, otherwise encodes MJPEG or raw frames with libx264. `--source auto` picks a ribbon-cable camera if `rpicam-vid` lists one, else the first USB webcam. | Built; format parsing and the pass-through path tested on Windows; not yet run with a real webcam |
 | EX-15 | The Pi example can use an ffmpeg test pattern (`--source test`) to run on any computer. | Done |
 | EX-13 | Examples are grouped by role, then platform: `examples/broker`, `examples/robot/<platform>`, `examples/controller/<platform>`. | Done |
 | EX-10 | The example broker config lists the deployed STUN/TURN server; the pages show which ICE servers they use. | Done |

@@ -1,9 +1,10 @@
 /**
- * Raspberry Pi robot-node: streams the Pi camera (video only) to every connected controller and
- * repeats back any message it receives.
+ * Raspberry Pi robot-node: streams a camera (video only) to every connected controller and
+ * repeats back any message it receives. Works with a Pi ribbon-cable camera or a USB webcam.
  *
- *   npm start                        # uses roboserver.config.json
- *   npm start -- --source test       # ffmpeg test pattern instead of the camera
+ *   npm start                        # uses roboserver.config.json, finds the camera
+ *   npm start -- --source usb        # force the USB webcam (or csi for the ribbon-cable camera)
+ *   npm start -- --source test       # ffmpeg test pattern instead of a camera
  *   npm start -- --width 640 --height 480 --fps 15
  */
 import { parseArgs } from 'node:util';
@@ -11,11 +12,13 @@ import { RobotNode } from '@roboserver/client';
 import { NodePeerLink, releaseWebRTC } from '@roboserver/client-node';
 import { loadConfig, resolveRobotConfig } from '@roboserver/config/node';
 import { Camera } from './camera.js';
+import { resolveCapture, type SourceKind } from './sources.js';
 
 const { values } = parseArgs({
   options: {
     config: { type: 'string', short: 'c' },
-    source: { type: 'string', default: 'camera' },
+    source: { type: 'string', default: 'auto' },
+    device: { type: 'string' },
     width: { type: 'string', default: '1280' },
     height: { type: 'string', default: '720' },
     fps: { type: 'string', default: '30' },
@@ -36,7 +39,16 @@ function positiveInt(name: string, value: string | undefined): number {
   return n;
 }
 
-if (values.source !== 'camera' && values.source !== 'test') fail('--source must be "camera" or "test"');
+// The broker connection uses Node's built-in WebSocket, added in Node 22.
+const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
+if (major < 22 || (major === 22 && minor < 12) || typeof globalThis.WebSocket !== 'function') {
+  fail(`Node.js 22.12 or newer is required (this is ${process.version}). See examples/robot/pi/README.md for how to upgrade.`);
+}
+
+const SOURCES = ['auto', 'csi', 'usb', 'test'] as const;
+// "camera" was the original name for auto-detection.
+const source = (values.source === 'camera' ? 'auto' : values.source) as SourceKind;
+if (!SOURCES.includes(source)) fail(`--source must be one of: ${SOURCES.join(', ')}`);
 
 const { config, path } = await loadConfig(values.config ? { path: values.config } : {}).catch((err: Error) => fail(err.message));
 const settings = (() => {
@@ -55,12 +67,20 @@ log('robot', `config: ${path ?? '(none)'}`);
 const links = new Set<NodePeerLink>();
 let camera: Camera;
 try {
+  const capture = resolveCapture(
+    source,
+    {
+      width: positiveInt('width', values.width),
+      height: positiveInt('height', values.height),
+      fps: positiveInt('fps', values.fps),
+      bitrate: positiveInt('bitrate', values.bitrate),
+      ...(values.device ? { device: values.device } : {}),
+    },
+    (message) => log('camera', message),
+  );
+  log('camera', capture.summary);
   camera = new Camera({
-    source: values.source,
-    width: positiveInt('width', values.width),
-    height: positiveInt('height', values.height),
-    fps: positiveInt('fps', values.fps),
-    bitrate: positiveInt('bitrate', values.bitrate),
+    capture,
     onFrame: (frame) => {
       for (const link of links) link.sendVideoFrame(frame.data, frame.timestampMs);
     },
@@ -146,7 +166,7 @@ async function shutdown(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   log('robot', 'stopping...');
-  camera.stop();
+  camera.stop('robot stopping');
   await Promise.all([...links].map((link) => link.close('stopped')));
   await robot.stop();
   releaseWebRTC();

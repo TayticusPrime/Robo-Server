@@ -325,7 +325,7 @@ The page must be opened at `localhost`, because browsers only allow camera acces
 
 #### Raspberry Pi
 
-[examples/robot/pi](examples/robot/pi) is a robot-node that runs on a Raspberry Pi in Node.js. It streams the Pi camera (video only, no audio) to every connected controller, and repeats back any message it receives. The camera's H.264 output from `rpicam-vid` is sent as is: no decoding or re-encoding on the Pi.
+[examples/robot/pi](examples/robot/pi) is a robot-node that runs on a Raspberry Pi in Node.js. It streams a camera (video only, no audio) to every connected controller, and repeats back any message it receives. It finds the camera itself: a Raspberry Pi ribbon-cable camera through `rpicam-vid`, or a USB webcam through ffmpeg. H.264 from the camera or the Pi's encoder is sent as is; only cameras without H.264 are encoded on the Pi.
 
 On the Pi (64-bit Raspberry Pi OS, camera connected, Node.js 22.12+):
 
