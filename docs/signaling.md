@@ -511,6 +511,38 @@ Options: `localStream`, `receive` (controller only), `iceServers` (default `sess
 
 Closing either side closes the session too, and the session closing closes the link. If the direct connection drops, the link reports `disconnected` or `failed`; automatic recovery (ICE restart) isn't built yet.
 
+### Node.js robots (`@roboserver/client-node`)
+
+Implements: PEER-15, PEER-18, PEER-19.
+
+`NodePeerLink` is the robot side of a peer link for Node.js, built on node-datachannel. It uses the same signals and the same data channel as `PeerLink`, so browser controllers connect to it unchanged.
+
+```ts
+import { RobotNode } from '@roboserver/client';
+import { NodePeerLink, H264FrameSplitter } from '@roboserver/client-node';
+
+const links = new Set<NodePeerLink>();
+const splitter = new H264FrameSplitter((frame) => {
+  for (const link of links) link.sendVideoFrame(frame.data, frame.timestampMs);
+});
+encoder.stdout.on('data', (chunk) => splitter.push(chunk)); // any H.264 Annex-B stream
+
+robot.on('session', (session) => {
+  const link = NodePeerLink.open(session, { video: 'h264' });
+  links.add(link);
+  link.on('message', (data) => link.send(data));
+  link.on('closed', () => links.delete(link));
+});
+```
+
+- **Video is sent as encoded.** `sendVideoFrame()` takes one H.264 access unit in Annex-B form; there is no re-encoding. Frames before the first keyframe are skipped, so the source should produce keyframes regularly, with the SPS/PPS headers repeated.
+- **Codec.** The answer uses the H.264 payload type from the controller's offer: packetization-mode 1, constrained baseline preferred.
+- **Unused media sections are answered as inactive**, so a video-only robot doesn't leave the controller waiting for audio.
+- **ICE servers.** It uses `session.iceServers` (the broker's, plus local ones), converted to node-datachannel's format. `stuns:` URLs are skipped.
+- **Members:** `ready`, `state`, `isOpen`, `isVideoOpen`, `send`, `request`, `onRequest`, `sendVideoFrame`, `selectedPath()` (the route's candidate types and addresses), and `close`. Events: `state`, `open`, `videoopen`, `message`, `closed`.
+- **Shutdown.** Call `releaseWebRTC()` when shutting down, so node-datachannel lets the process exit.
+- **Limits so far:** robot side only (it answers; it doesn't offer). No renegotiation. No receiving media.
+
 ## Configuration defaults
 
 All of these can be set in code or in a config file; see [configuration.md](configuration.md).

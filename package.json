@@ -8,17 +8,20 @@
     "packages/config",
     "packages/broker",
     "packages/client",
+    "packages/client-node",
     "examples/broker",
-    "examples/robot",
-    "examples/controller"
+    "examples/robot/browser",
+    "examples/robot/pi",
+    "examples/controller/browser"
   ],
   "scripts": {
-    "build": "tsc -b && node packages/config/dist/generate-schema.js && tsc -p examples/robot && tsc -p examples/controller",
+    "build": "tsc -b && node packages/config/dist/generate-schema.js && tsc -p examples/robot/browser && tsc -p examples/controller/browser",
     "clean": "tsc -b --clean",
     "check:schema": "node packages/config/dist/generate-schema.js --check",
     "example:broker": "npm start -w examples/broker",
-    "example:robot": "npm run dev -w examples/robot",
-    "example:controller": "npm run dev -w examples/controller"
+    "example:robot": "npm run dev -w examples/robot/browser",
+    "example:controller": "npm run dev -w examples/controller/browser",
+    "example:robot-pi": "npm start -w examples/robot/pi"
   },
   "engines": {
     "node": ">=22.12"

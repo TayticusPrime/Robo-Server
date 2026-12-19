@@ -1,5 +1,5 @@
 {
-  "$schema": "../../../packages/config/schema/roboserver.config.schema.json",
+  "$schema": "../../../../packages/config/schema/roboserver.config.schema.json",
   "vars": {
     "host": "35.255.170.155"
   },

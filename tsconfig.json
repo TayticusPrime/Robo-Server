@@ -5,6 +5,8 @@
     { "path": "packages/config" },
     { "path": "packages/broker" },
     { "path": "packages/client" },
-    { "path": "examples/broker" }
+    { "path": "packages/client-node" },
+    { "path": "examples/broker" },
+    { "path": "examples/robot/pi" }
   ]
 }

@@ -1,5 +1,5 @@
 {
-  "name": "@roboserver/example-controller",
+  "name": "@roboserver/example-controller-browser",
   "version": "0.1.0",
   "private": true,
   "description": "Example controller page: lists robots, shows a robot's video and audio, and exchanges text messages with it.",

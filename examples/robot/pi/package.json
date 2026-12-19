@@ -1,0 +1,18 @@
+{
+  "name": "@roboserver/example-robot-pi",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Example Raspberry Pi robot-node: streams the Pi camera to controllers over WebRTC (no audio) and repeats back messages.",
+  "type": "module",
+  "scripts": {
+    "start": "node dist/robot.js --config roboserver.config.json"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "dependencies": {
+    "@roboserver/client": "0.1.0",
+    "@roboserver/client-node": "0.1.0",
+    "@roboserver/config": "0.1.0"
+  }
+}

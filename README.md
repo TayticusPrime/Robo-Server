@@ -8,8 +8,8 @@ A small **broker-server** introduces the two sides. After that, the robot and th
 
 **Status:** prototype.
 
-- Working between browsers: signaling, WebRTC media, the JSON data channel, and broker-provided STUN/TURN servers.
-- Not built yet: a Node.js robot (node-datachannel) and authentication.
+- Working: signaling, WebRTC media, the JSON data channel, and broker-provided STUN/TURN servers. Browsers work on both sides, and a Node.js robot (e.g. a Raspberry Pi camera) streams H.264 video to browser controllers.
+- Not built yet: authentication, and the controller side in Node.js.
 
 Requires Node.js 22.12 or newer.
 
@@ -27,6 +27,7 @@ More detail:
 | [`@roboserver/protocol`](packages/protocol) | anywhere | Message types, frames, error codes, request/response helper, shared defaults. No dependencies. |
 | [`@roboserver/broker`](packages/broker) | Node.js | The broker-server: registration, discovery, presence, signaling relay, and handing out STUN/TURN servers. |
 | [`@roboserver/client`](packages/client) | browsers (signaling also in Node.js 22+) | `RobotNode` and `ControlNode` (broker connection), `Session` (signaling), and `PeerLink` (the WebRTC connection). |
+| [`@roboserver/client-node`](packages/client-node) | Node.js | `NodePeerLink`: the robot side of a peer link in Node.js, via node-datachannel. Sends already-encoded H.264 video (no re-encoding) and JSON messages to browser controllers. Includes `H264FrameSplitter` for encoder output. |
 | [`@roboserver/config`](packages/config) | anywhere (file loading in Node.js) | Config file schema, validation, merging, and loading. |
 
 ## 3. Architecture
@@ -293,13 +294,22 @@ More detail, including the security status: [examples/broker/README.md](examples
 
 ### Robot client
 
-[examples/robot](examples/robot) is a web page: the orange **ROBOT** page. It registers as a robot-node and shares this PC's camera and microphone, its screen, or nothing with each controller that connects.
+The robot examples live in [examples/robot](examples/robot), one folder per platform:
+
+| Folder | What it is |
+| --- | --- |
+| [examples/robot/browser](examples/robot/browser) | [Browser](#browser): a web page sharing this PC's camera, microphone, or screen |
+| [examples/robot/pi](examples/robot/pi) | [Raspberry Pi](#raspberry-pi): a Node.js robot streaming the Pi camera |
+
+#### Browser
+
+[examples/robot/browser](examples/robot/browser) is the orange **ROBOT** web page. It registers as a robot-node and shares this PC's camera and microphone, its screen, or nothing with each controller that connects.
 
 ```sh
 npm run example:robot         # http://localhost:5173
 ```
 
-1. In [public/roboserver.config.json](examples/robot/public/roboserver.config.json), set `vars.host` to the broker's IP or domain name (`brokerUrl` is `ws://${host}:8080`), or to `localhost` for a local broker. The page reads the file when it loads, and the **Broker URL** field overrides it.
+1. In [public/roboserver.config.json](examples/robot/browser/public/roboserver.config.json), set `vars.host` to the broker's IP or domain name (`brokerUrl` is `ws://${host}:8080`), or to `localhost` for a local broker. The page reads the file when it loads, and the **Broker URL** field overrides it.
 2. Open **http://localhost:5173**, choose what to share, and press **Start robot**. Allow camera access when asked.
 
 The page shows a preview of what it sends, the connected controllers, and a terminal. A message typed there goes to every connected controller.
@@ -313,20 +323,42 @@ The page must be opened at `localhost`, because browsers only allow camera acces
 | `?send=text` | Send one message to each controller when it connects |
 | `?relay` | Send media only through the TURN server |
 
+#### Raspberry Pi
+
+[examples/robot/pi](examples/robot/pi) is a robot-node that runs on a Raspberry Pi in Node.js. It streams the Pi camera (video only, no audio) to every connected controller, and repeats back any message it receives. The camera's H.264 output from `rpicam-vid` is sent as is: no decoding or re-encoding on the Pi.
+
+On the Pi (64-bit Raspberry Pi OS, camera connected, Node.js 22.12+):
+
+```sh
+npm ci && npm run build
+# set vars.host in examples/robot/pi/roboserver.config.json, then:
+npm run example:robot-pi
+```
+
+Then connect to "Pi camera robot" from the CONTROLLER page. To try it on a computer without a camera, add `-- --source test`, which uses an ffmpeg test pattern instead. Requirements, options, and troubleshooting: [examples/robot/pi/README.md](examples/robot/pi/README.md).
+
 ### Control client
 
-[examples/controller](examples/controller) is a web page: the blue **CONTROLLER** page. It registers as a control-node, lists robots, and connects to one.
+The controller examples live in [examples/controller](examples/controller), one folder per platform:
+
+| Folder | What it is |
+| --- | --- |
+| [examples/controller/browser](examples/controller/browser) | [Browser](#browser-1): a web page that lists robots, plays their video and audio, and sends messages |
+
+#### Browser
+
+[examples/controller/browser](examples/controller/browser) is the blue **CONTROLLER** web page. It registers as a control-node, lists robots, and connects to one. It works with both the browser robot and the Raspberry Pi robot.
 
 ```sh
 npm run example:controller    # http://localhost:5174
 ```
 
-1. Set `brokerUrl` in [public/roboserver.config.json](examples/controller/public/roboserver.config.json), as for the robot page.
+1. In [public/roboserver.config.json](examples/controller/browser/public/roboserver.config.json), set `vars.host`, as for the robot page.
 2. Open **http://localhost:5174**, press **Connect to broker**, then **Connect** next to the robot.
 
 The page shows:
 
-- the robot's video and audio
+- the robot's video and audio (video only from the Raspberry Pi robot)
 - a live stats line: state, resolution, frame rate, bitrate, round-trip time, and whether the path is direct or relayed
 - a terminal for messages
 - after connecting, the STUN/TURN servers it received

@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../packages/config/schema/roboserver.config.schema.json",
+  "vars": {
+    "host": "35.255.170.155"
+  },
+  "robot": {
+    "id": "pi-robot",
+    "name": "Pi camera robot",
+    "brokerUrl": "ws://${host}:8080"
+  }
+}

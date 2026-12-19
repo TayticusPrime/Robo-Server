@@ -164,7 +164,10 @@ The protocol is described in [signaling.md](signaling.md).
 | PEER-13 | ICE servers default to the session's list (broker plus local); a list passed to `PeerLink.open` replaces it. | Done |
 | PEER-17 | `iceTransportPolicy: "relay"` forces all traffic through TURN, for testing a TURN server. | Done |
 | PEER-14 | Automatic recovery of a dropped direct connection (ICE restart). | Planned |
-| PEER-15 | Peer link for Node.js robot-nodes using node-datachannel. | Planned |
+| PEER-15 | Peer link for Node.js robot-nodes using node-datachannel (`@roboserver/client-node`, `NodePeerLink`), protocol-compatible with the browser `PeerLink`. | Done (robot side) |
+| PEER-18 | A Node.js robot sends already-encoded H.264 frames without re-encoding, answering with the controller's offered H.264 payload type (constrained baseline preferred, packetization-mode 1). Frames before the first keyframe are skipped. | Done |
+| PEER-19 | Media sections a Node.js robot doesn't send are answered as inactive, so the controller doesn't wait for them (e.g. audio on a video-only robot). | Done |
+| PEER-20 | Controller side of the peer link in Node.js. | Backlog |
 | PEER-16 | Robot can add a kind of media the controller didn't originally ask for (needs the controller to re-offer). | Backlog |
 
 ## CFG: Configuration file
@@ -196,7 +199,10 @@ The protocol is described in [signaling.md](signaling.md).
 | EX-06 | The controller page shows live connection stats: state, resolution, frame rate, bitrate, round-trip time, and whether the path is direct. | Done |
 | EX-07 | The controller page can be opened from another device on the network. | Built; not yet tried on a second device |
 | EX-08 | The pages take URL options to start, connect, and send a message automatically, for quick checks. | Done |
-| EX-09 | A Node.js robot example (node-datachannel). | Planned |
+| EX-09 | A Raspberry Pi robot example in Node.js (`examples/robot/pi`): streams the Pi camera (rpicam-vid or libcamera-vid, H.264, no audio) to every controller and repeats back any message. | Built; tested with an ffmpeg H.264 source, direct and through the deployed TURN server; not yet run on a Pi |
+| EX-14 | The Pi camera runs once for all controllers, starts with the first and stops 10 s after the last, and restarts if it exits while in use. | Built |
+| EX-15 | The Pi example can use an ffmpeg test pattern (`--source test`) to run on any computer. | Done |
+| EX-13 | Examples are grouped by role, then platform: `examples/broker`, `examples/robot/<platform>`, `examples/controller/<platform>`. | Done |
 | EX-10 | The example broker config lists the deployed STUN/TURN server; the pages show which ICE servers they use. | Done |
 | EX-11 | A script starts the broker and a coturn TURN/STUN server side by side on Linux, generating coturn's config from the broker config. The TURN host may be an IP or a domain name (looked up in DNS). | Built; not yet run on the VM |
 | EX-12 | The pages take `?relay` to force media through TURN. | Done |

@@ -1,0 +1,25 @@
+{
+  "name": "@roboserver/client-node",
+  "version": "0.1.0",
+  "description": "RoboServer peer link for Node.js robot-nodes (WebRTC via node-datachannel): send encoded H.264 video and JSON messages to browser controllers.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "dependencies": {
+    "@roboserver/client": "0.1.0",
+    "@roboserver/protocol": "0.1.0",
+    "node-datachannel": "^0.33.7"
+  }
+}
