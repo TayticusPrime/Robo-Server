@@ -34,8 +34,13 @@ export interface PeerLinkOptions {
   connectTimeoutMs?: number;
   /** Default timeout for `request()` over the data channel. Default 10 s. */
   requestTimeoutMs?: number;
-  /** RTCPeerConnection implementation. Defaults to the global one (browsers). */
+  /**
+   * RTCPeerConnection implementation. Defaults to the global one (browsers). In Node.js, pass one
+   * from a WebRTC library such as @roamhq/wrtc, together with its `MediaStream`.
+   */
   RTCPeerConnection?: typeof RTCPeerConnection;
+  /** MediaStream implementation, for `remoteStream`. Defaults to the global one (browsers). */
+  MediaStream?: typeof MediaStream;
 }
 
 export type PeerLinkState = 'connecting' | 'connected' | 'disconnected' | 'failed' | 'closed';
@@ -53,6 +58,17 @@ export interface PeerLinkEvents {
 
 const DATA_CHANNEL_LABEL = 'roboserver';
 const DATA_CHANNEL_ID = 0;
+
+// Plain copies instead of toJSON(), which not every RTCPeerConnection implementation provides.
+function candidateInit(c: RTCIceCandidate): RTCIceCandidateInit {
+  const init: RTCIceCandidateInit = { candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex };
+  if (c.usernameFragment) init.usernameFragment = c.usernameFragment;
+  return init;
+}
+
+function descriptionInit(d: RTCSessionDescription): RTCSessionDescriptionInit {
+  return { type: d.type, sdp: d.sdp };
+}
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -113,7 +129,9 @@ export class PeerLink extends Emitter<PeerLinkEvents> {
       iceTransportPolicy: options.iceTransportPolicy ?? 'all',
     });
     this.connection = pc;
-    this.remoteStream = new MediaStream();
+    const Stream = options.MediaStream ?? (globalThis as { MediaStream?: typeof MediaStream }).MediaStream;
+    if (!Stream) throw new Error('No MediaStream available: pass options.MediaStream');
+    this.remoteStream = new Stream();
 
     // Pre-agreed channel on both sides: no extra signaling, and it exists immediately.
     this.channel = pc.createDataChannel(DATA_CHANNEL_LABEL, { negotiated: true, id: DATA_CHANNEL_ID });
@@ -139,7 +157,7 @@ export class PeerLink extends Emitter<PeerLinkEvents> {
     this.channel.onclose = () => void this.shutdown('Data channel closed', true);
 
     pc.onicecandidate = (ev) => {
-      if (ev.candidate) this.sendSignal({ type: 'webrtc.candidate', candidate: ev.candidate.toJSON() });
+      if (ev.candidate) this.sendSignal({ type: 'webrtc.candidate', candidate: candidateInit(ev.candidate) });
     };
     pc.ontrack = (ev) => {
       this.remoteStream.addTrack(ev.track);
@@ -243,7 +261,7 @@ export class PeerLink extends Emitter<PeerLinkEvents> {
       await pc.setRemoteDescription(description);
       this.attachLocalTracks();
       await pc.setLocalDescription(await pc.createAnswer());
-      this.sendSignal({ type: 'webrtc.description', description: pc.localDescription!.toJSON() });
+      this.sendSignal({ type: 'webrtc.description', description: descriptionInit(pc.localDescription!) });
     } else if (description.type === 'answer' && this.isOfferer) {
       await pc.setRemoteDescription(description);
     } else {
@@ -283,7 +301,7 @@ export class PeerLink extends Emitter<PeerLinkEvents> {
     this.makingOffer = true;
     try {
       await pc.setLocalDescription(await pc.createOffer());
-      this.sendSignal({ type: 'webrtc.description', description: pc.localDescription!.toJSON() });
+      this.sendSignal({ type: 'webrtc.description', description: descriptionInit(pc.localDescription!) });
     } catch (err) {
       this.fail(err as Error);
     } finally {

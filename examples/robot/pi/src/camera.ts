@@ -1,14 +1,20 @@
 /**
- * Runs the capture command (see sources.ts) as a child process and splits its H.264 output into
+ * Runs the capture command (see sources.ts) as a child process and cuts its output into raw I420
  * frames. The camera only runs while someone is watching (addViewer/removeViewer).
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { H264FrameSplitter, type H264Frame } from '@roboserver/client-node';
 import type { CaptureCommand } from './sources.js';
+
+export interface RawFrame {
+  width: number;
+  height: number;
+  /** I420: the Y plane, then U, then V. Reused for the next frame: copy it to keep it. */
+  data: Uint8Array;
+}
 
 export interface CameraOptions {
   capture: CaptureCommand;
-  onFrame: (frame: H264Frame) => void;
+  onFrame: (frame: RawFrame) => void;
   log: (message: string) => void;
 }
 
@@ -58,13 +64,13 @@ export class Camera {
   }
 
   private start(): void {
-    const { cmd, args } = this.options.capture;
+    const { cmd, args, width, height } = this.options.capture;
     this.options.log(`starting: ${[cmd, ...args].join(' ')}`);
     this.stopping = false;
     const startedAt = Date.now();
     let frames = 0;
-    const splitter = new H264FrameSplitter((frame) => {
-      if (frames++ === 0) this.options.log(`first frame received (${frame.keyframe ? 'keyframe' : 'not a keyframe yet'})`);
+    const splitter = new RawFrameSplitter(width, height, (frame) => {
+      if (frames++ === 0) this.options.log('first frame received');
       this.options.onFrame(frame);
     });
     const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -94,5 +100,44 @@ export class Camera {
         }, delay);
       }
     });
+  }
+}
+
+/**
+ * Cuts a stream of back-to-back I420 frames into frames of width*height*3/2 bytes. When one chunk
+ * completes several frames, only the newest is delivered: late frames are worth less than current ones.
+ */
+export class RawFrameSplitter {
+  private readonly frame: Uint8Array;
+  private filled = 0;
+
+  constructor(
+    private readonly width: number,
+    private readonly height: number,
+    private readonly onFrame: (frame: RawFrame) => void,
+  ) {
+    this.frame = new Uint8Array((width * height * 3) / 2);
+  }
+
+  push(chunk: Uint8Array): void {
+    const size = this.frame.length;
+    let offset = 0;
+    while (offset < chunk.length) {
+      const remaining = chunk.length - offset;
+      // Skip whole frames that a later frame in this chunk will replace anyway.
+      if (this.filled === 0 && remaining >= 2 * size) {
+        offset += size;
+        continue;
+      }
+      const n = Math.min(size - this.filled, remaining);
+      this.frame.set(chunk.subarray(offset, offset + n), this.filled);
+      this.filled += n;
+      offset += n;
+      if (this.filled === size) {
+        this.filled = 0;
+        // Deliver now unless another complete frame follows in this chunk.
+        if (chunk.length - offset < size) this.onFrame({ width: this.width, height: this.height, data: this.frame });
+      }
+    }
   }
 }

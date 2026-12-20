@@ -2,16 +2,20 @@
  * Raspberry Pi robot-node: streams a camera (video only) to every connected controller and
  * repeats back any message it receives. Works with a Pi ribbon-cable camera or a USB webcam.
  *
+ * The camera delivers raw frames and WebRTC (libwebrtc, via @roamhq/wrtc) encodes them separately
+ * for each controller, adapting bitrate, resolution and frame rate to that controller's connection.
+ *
  *   npm start                        # uses roboserver.config.json, finds the camera
  *   npm start -- --source usb        # force the USB webcam (or csi for the ribbon-cable camera)
  *   npm start -- --source test       # ffmpeg test pattern instead of a camera
  *   npm start -- --width 640 --height 480 --fps 15
  */
 import { parseArgs } from 'node:util';
-import { RobotNode } from '@roboserver/client';
-import { NodePeerLink, releaseWebRTC } from '@roboserver/client-node';
+import wrtc from '@roamhq/wrtc';
+import { PeerLink, RobotNode } from '@roboserver/client';
 import { loadConfig, resolveRobotConfig } from '@roboserver/config/node';
 import { Camera } from './camera.js';
+import { VideoLadder, ViewerAdapter } from './ladder.js';
 import { resolveCapture, type SourceKind } from './sources.js';
 
 const { values } = parseArgs({
@@ -22,7 +26,6 @@ const { values } = parseArgs({
     width: { type: 'string', default: '1280' },
     height: { type: 'string', default: '720' },
     fps: { type: 'string', default: '30' },
-    bitrate: { type: 'string', default: '2000000' },
   },
 });
 
@@ -64,7 +67,11 @@ log('robot', `config: ${path ?? '(none)'}`);
 // Camera: one capture process shared by every viewer
 // ---------------------------------------------------------------------------
 
-const links = new Set<NodePeerLink>();
+// libwebrtc runs one encoder per controller, so a slow viewer does not lower the quality for the
+// others. The ladder offers the camera image at full, 1/2 and 1/4 size; see ladder.ts.
+const links = new Set<PeerLink>();
+const fps = positiveInt('fps', values.fps);
+let ladder: VideoLadder;
 let camera: Camera;
 try {
   const capture = resolveCapture(
@@ -72,18 +79,17 @@ try {
     {
       width: positiveInt('width', values.width),
       height: positiveInt('height', values.height),
-      fps: positiveInt('fps', values.fps),
-      bitrate: positiveInt('bitrate', values.bitrate),
+      fps,
       ...(values.device ? { device: values.device } : {}),
     },
     (message) => log('camera', message),
   );
   log('camera', capture.summary);
+  ladder = new VideoLadder(capture.width, capture.height, () => new wrtc.nonstandard.RTCVideoSource());
+  log('camera', `sizes offered to viewers: ${ladder.layers.map((l) => `${l.width}x${l.height}`).join(', ')}`);
   camera = new Camera({
     capture,
-    onFrame: (frame) => {
-      for (const link of links) link.sendVideoFrame(frame.data, frame.timestampMs);
-    },
+    onFrame: (frame) => ladder.push(frame),
     log: (message) => log('camera', message),
   });
 } catch (err) {
@@ -122,21 +128,24 @@ robot.on('session', (session) => {
   controllerNames.delete(session.id);
 
   // Open right away: the link has to see the controller's offer.
-  const link = NodePeerLink.open(session, { video: 'h264', warn: (m) => log('link', m) });
+  const adapter = new ViewerAdapter({ ladder, fps, log: (m) => log('video', `"${name}": ${m}`) });
+  const link = PeerLink.open(session, {
+    localStream: new wrtc.MediaStream([adapter.track]),
+    RTCPeerConnection: wrtc.RTCPeerConnection,
+    MediaStream: wrtc.MediaStream,
+  });
   links.add(link);
   camera.addViewer();
+  adapter.start(link);
 
   link.on('state', ({ state }) => {
     if (state === 'connected') {
-      const path = link.selectedPath();
-      const route = path ? `${path.local.type} ↔ ${path.remote.type} (${path.local.transportType})` : 'unknown path';
-      log('link', `"${name}": connected, ${route}`);
+      void describeRoute(link).then((route) => log('link', `"${name}": connected, ${route}`));
     } else {
       log('link', `"${name}": ${state}`);
     }
   });
   link.on('open', () => log('link', `"${name}": data channel open`));
-  link.on('videoopen', () => log('link', `"${name}": video started`));
   link.on('message', (data) => {
     // Repeat back what was received. The example pages send { type: "message", text }.
     const text = typeof data === 'object' && data !== null && 'text' in data ? String((data as { text: unknown }).text) : JSON.stringify(data);
@@ -148,11 +157,29 @@ robot.on('session', (session) => {
     }
   });
   link.on('closed', ({ reason }) => {
+    adapter.stop();
     links.delete(link);
     camera.removeViewer();
     log('link', `"${name}": closed (${reason})`);
   });
 });
+
+/** The connection's route, e.g. "host ↔ srflx (udp)", from the selected ICE candidate pair. */
+async function describeRoute(link: PeerLink): Promise<string> {
+  try {
+    const stats = [...(await link.getStats()).values()] as Record<string, unknown>[];
+    const transport = stats.find((s) => s.type === 'transport' && s.selectedCandidatePairId);
+    const pair =
+      stats.find((s) => s.id === transport?.selectedCandidatePairId) ??
+      stats.find((s) => s.type === 'candidate-pair' && s.state === 'succeeded' && s.nominated);
+    const local = stats.find((s) => s.id === pair?.localCandidateId);
+    const remote = stats.find((s) => s.id === pair?.remoteCandidateId);
+    if (!local || !remote) return 'unknown route';
+    return `${local.candidateType} ↔ ${remote.candidateType} (${local.protocol})`;
+  } catch {
+    return 'unknown route';
+  }
+}
 
 log('robot', `connecting to ${settings.brokerUrl}...`);
 robot.start().catch((err: Error) => fail(`could not register: ${err.message}`));
@@ -169,7 +196,6 @@ async function shutdown(): Promise<void> {
   camera.stop('robot stopping');
   await Promise.all([...links].map((link) => link.close('stopped')));
   await robot.stop();
-  releaseWebRTC();
   process.exit(0);
 }
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => void shutdown());

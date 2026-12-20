@@ -1,10 +1,11 @@
 /**
- * Works out which capture command produces the H.264 stream:
+ * Works out which capture command produces raw video frames (I420 / yuv420p) on stdout. The frames
+ * are encoded by WebRTC itself (libwebrtc), which adapts bitrate, resolution and frame rate to each
+ * viewer's connection, so nothing here encodes:
  *
  * - csi:  a Raspberry Pi ribbon-cable camera, via rpicam-vid (or libcamera-vid on older systems).
- *         Encoded by the Pi's hardware encoder where there is one.
- * - usb:  a USB webcam (V4L2, uvcvideo driver), via ffmpeg. If the camera can output H.264 itself,
- *         that is passed through untouched; otherwise ffmpeg encodes its MJPEG/raw frames.
+ * - usb:  a USB webcam (V4L2, uvcvideo driver), via ffmpeg. MJPEG, raw or H.264 camera output is
+ *         decoded/converted to yuv420p.
  * - test: an ffmpeg test pattern, to run on any computer.
  * - auto: csi if rpicam-vid lists a camera, else the first USB webcam.
  */
@@ -18,8 +19,6 @@ export interface CaptureSettings {
   width: number;
   height: number;
   fps: number;
-  /** Target bitrate in bits per second (where the source is encoded here). */
-  bitrate: number;
   /** USB only: a V4L2 device such as /dev/video0. Default: the first USB webcam. */
   device?: string;
 }
@@ -27,18 +26,23 @@ export interface CaptureSettings {
 export interface CaptureCommand {
   cmd: string;
   args: string[];
+  /** Size of the frames the command writes, each width*height*3/2 bytes of I420. */
+  width: number;
+  height: number;
   /** One line describing the choice, for the log. */
   summary: string;
 }
 
 export function resolveCapture(kind: SourceKind, s: CaptureSettings, log: (m: string) => void): CaptureCommand {
+  // I420 needs even dimensions.
+  s = { ...s, width: s.width & ~1, height: s.height & ~1 };
   if (kind === 'test') return testCommand(s);
-  if (kind === 'csi') return csiCommand(s, requireCsiTool());
+  if (kind === 'csi') return csiCommand(s, requireCsiTool(), log);
   if (kind === 'usb') return usbCommand(s, log);
 
   // auto
   const csiTool = findCsiTool();
-  if (csiTool && csiCameraPresent(csiTool)) return csiCommand(s, csiTool);
+  if (csiTool && csiCameraPresent(csiTool)) return csiCommand(s, csiTool, log);
   const usb = s.device ?? findUsbCameras()[0]?.device;
   if (usb) return usbCommand({ ...s, device: usb }, log);
   throw new Error(
@@ -47,13 +51,13 @@ export function resolveCapture(kind: SourceKind, s: CaptureSettings, log: (m: st
   );
 }
 
-// ---------------------------------------------------------------------------
-// Raspberry Pi camera (CSI ribbon cable)
-// ---------------------------------------------------------------------------
-
 function commandExists(cmd: string): boolean {
   return !spawnSync(cmd, ['--version'], { stdio: 'ignore' }).error;
 }
+
+// ---------------------------------------------------------------------------
+// Raspberry Pi camera (CSI ribbon cable)
+// ---------------------------------------------------------------------------
 
 function findCsiTool(): string | undefined {
   return ['rpicam-vid', 'libcamera-vid'].find(commandExists);
@@ -71,22 +75,27 @@ function csiCameraPresent(tool: string): boolean {
   return /^\s*\d+\s*:\s*\S/m.test(`${r.stdout ?? ''}\n${r.stderr ?? ''}`);
 }
 
-function csiCommand(s: CaptureSettings, tool: string): CaptureCommand {
+function csiCommand(s: CaptureSettings, tool: string, log: (m: string) => void): CaptureCommand {
+  // rpicam-vid writes its buffers as they are, rows padded to the camera's line alignment. With a
+  // width that is a multiple of 64 there is no padding, so every frame is exactly width*height*3/2.
+  let { width } = s;
+  if (width % 64 !== 0) {
+    width = Math.max(64, width - (width % 64));
+    log(`--width ${s.width} is not a multiple of 64; using ${width} for the Raspberry Pi camera`);
+  }
   return {
     cmd: tool,
-    summary: `Raspberry Pi camera via ${tool}, ${s.width}x${s.height} @ ${s.fps} fps`,
+    width,
+    height: s.height,
+    summary: `Raspberry Pi camera via ${tool}, ${width}x${s.height} @ ${s.fps} fps, raw frames encoded by WebRTC`,
     args: [
       '-t', '0', // Run until stopped (the default is 5 seconds).
       '--nopreview',
-      '--codec', 'h264',
-      '--profile', 'baseline', // Decodable by every browser.
-      '--inline', // Repeat SPS/PPS with every keyframe, so viewers can join at any keyframe.
-      '--intra', String(s.fps), // A keyframe every second: a new viewer waits at most 1 s.
-      '--width', String(s.width),
+      '--codec', 'yuv420', // Raw frames, no encoding.
+      '--width', String(width),
       '--height', String(s.height),
       '--framerate', String(s.fps),
-      '--bitrate', String(s.bitrate),
-      '--flush', // Write each frame out immediately (lower latency).
+      '--flush',
       '-o', '-',
     ],
   };
@@ -156,53 +165,34 @@ function usbCommand(s: CaptureSettings, log: (m: string) => void): CaptureComman
   const candidates = s.device ? [{ device: s.device, name: found.find((c) => c.device === s.device)?.name ?? s.device }] : found;
   if (candidates.length === 0) throw new Error('No USB webcam (uvcvideo) found under /dev/video*. Pass --device /dev/videoN if it is there.');
 
-  // Many "H.264" webcams offer MJPEG/YUYV on one device node and H.264 on another (e.g. /dev/video0
-  // and /dev/video2). Check every node and prefer one with H.264, so nothing is encoded here.
   const probed = candidates.map((c) => {
     const listing = spawnSync('ffmpeg', ['-hide_banner', '-f', 'v4l2', '-list_formats', 'all', '-i', c.device], { encoding: 'utf8', timeout: 10_000 });
     const formats = parseV4l2Formats(`${listing.stdout ?? ''}\n${listing.stderr ?? ''}`);
     log(`USB camera "${c.name}" (${c.device}) offers: ${formats.map((f) => f.name).join(', ') || 'unknown formats'}`);
     return { ...c, formats };
   });
-  const chosen = probed.find((p) => p.formats.some((f) => f.name === 'h264')) ?? probed.find((p) => p.formats.length > 0) ?? probed[0]!;
+  // Prefer a node offering MJPEG or raw frames (cheap to convert); H.264-only nodes need decoding.
+  const usable = (p: (typeof probed)[number]) => p.formats.some((f) => f.name === 'mjpeg' || !f.compressed);
+  const chosen = probed.find(usable) ?? probed.find((p) => p.formats.length > 0) ?? probed[0]!;
   const { device, name, formats } = chosen;
 
-  const input = (format: string | undefined, size: string): string[] => [
-    '-f', 'v4l2',
-    ...(format ? ['-input_format', format] : []),
-    '-video_size', size,
-    '-framerate', String(s.fps),
-    '-i', device,
-  ];
-  const common = ['-hide_banner', '-loglevel', 'error', '-fflags', 'nobuffer'];
-
-  // 1. The camera encodes H.264 itself: pass it through, no encoding on the Pi.
-  const h264 = formats.find((f) => f.name === 'h264');
-  if (h264) {
-    const size = pickSize(h264.sizes, s.width, s.height);
-    return {
-      cmd: 'ffmpeg',
-      summary: `USB camera "${name}", its own H.264 passed through (no encoding), ${size} @ ${s.fps} fps`,
-      args: [
-        ...common, ...input('h264', size),
-        '-c:v', 'copy',
-        '-bsf:v', 'dump_extra', // Repeat SPS/PPS before keyframes so viewers can join at any keyframe.
-        '-f', 'h264', '-',
-      ],
-    };
-  }
-
-  // 2. Otherwise encode MJPEG (preferred: higher frame rates over USB) or raw frames with libx264.
-  const source = formats.find((f) => f.name === 'mjpeg') ?? formats.find((f) => !f.compressed);
-  const size = pickSize(source?.sizes ?? [], s.width, s.height);
+  // MJPEG first: webcams reach full frame rate at 720p only with MJPEG over USB 2.
+  const format = formats.find((f) => f.name === 'mjpeg') ?? formats.find((f) => !f.compressed) ?? formats.find((f) => f.name === 'h264');
+  const [width, height] = pickSize(format?.sizes ?? [], s.width, s.height).split('x').map((n) => Number(n) & ~1) as [number, number];
   return {
     cmd: 'ffmpeg',
-    summary: `USB camera "${name}", ${source?.name ?? 'default format'} encoded to H.264 on this machine, ${size} @ ${s.fps} fps`,
+    width,
+    height,
+    summary: `USB camera "${name}" (${device}), ${format?.name ?? 'default format'} ${width}x${height} @ ${s.fps} fps, raw frames encoded by WebRTC`,
     args: [
-      ...common, ...input(source?.name, size),
-      '-pix_fmt', 'yuv420p', // Baseline H.264 needs 4:2:0; webcams often deliver 4:2:2.
-      ...x264Args(s),
-      '-f', 'h264', '-',
+      '-hide_banner', '-loglevel', 'error',
+      '-fflags', 'nobuffer', '-flags', 'low_delay',
+      '-f', 'v4l2',
+      ...(format ? ['-input_format', format.name] : []),
+      '-video_size', `${width}x${height}`,
+      '-framerate', String(s.fps),
+      '-i', device,
+      ...rawOutput(width, height),
     ],
   };
 }
@@ -211,26 +201,23 @@ function usbCommand(s: CaptureSettings, log: (m: string) => void): CaptureComman
 // Test pattern
 // ---------------------------------------------------------------------------
 
-function x264Args(s: CaptureSettings): string[] {
-  return [
-    '-c:v', 'libx264', '-profile:v', 'baseline', '-preset', 'ultrafast', '-tune', 'zerolatency',
-    '-g', String(s.fps), // A keyframe every second.
-    '-b:v', String(s.bitrate), '-maxrate', String(s.bitrate), '-bufsize', String(s.bitrate),
-    '-x264-params', 'repeat-headers=1', // SPS/PPS before every keyframe.
-  ];
-}
-
 function testCommand(s: CaptureSettings): CaptureCommand {
   if (!commandExists('ffmpeg')) throw new Error('--source test needs ffmpeg: sudo apt install ffmpeg');
   return {
     cmd: 'ffmpeg',
-    summary: `ffmpeg test pattern, ${s.width}x${s.height} @ ${s.fps} fps`,
+    width: s.width,
+    height: s.height,
+    summary: `ffmpeg test pattern, ${s.width}x${s.height} @ ${s.fps} fps, raw frames encoded by WebRTC`,
     args: [
       '-hide_banner', '-loglevel', 'error',
       '-re', '-f', 'lavfi', '-i', `testsrc2=size=${s.width}x${s.height}:rate=${s.fps}`,
-      '-pix_fmt', 'yuv420p',
-      ...x264Args(s),
-      '-f', 'h264', '-',
+      ...rawOutput(s.width, s.height),
     ],
   };
+}
+
+/** Exactly width x height yuv420p frames, back to back, on stdout. */
+function rawOutput(width: number, height: number): string[] {
+  // The scale is a no-op unless the camera delivered a different size than asked for.
+  return ['-vf', `scale=${width}:${height}`, '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-'];
 }

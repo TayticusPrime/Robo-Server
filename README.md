@@ -8,7 +8,7 @@ A small **broker-server** introduces the two sides. After that, the robot and th
 
 **Status:** prototype.
 
-- Working: signaling, WebRTC media, the JSON data channel, and broker-provided STUN/TURN servers. Browsers work on both sides, and a Node.js robot (e.g. a Raspberry Pi camera) streams H.264 video to browser controllers.
+- Working: signaling, WebRTC media, the JSON data channel, and broker-provided STUN/TURN servers. Browsers work on both sides, and a Node.js robot (e.g. a Raspberry Pi camera) streams video to browser controllers, adapting to each controller's connection.
 - Not built yet: authentication, and the controller side in Node.js.
 
 Requires Node.js 22.12 or newer.
@@ -27,7 +27,7 @@ More detail:
 | [`@roboserver/protocol`](packages/protocol) | anywhere | Message types, frames, error codes, request/response helper, shared defaults. No dependencies. |
 | [`@roboserver/broker`](packages/broker) | Node.js | The broker-server: registration, discovery, presence, signaling relay, and handing out STUN/TURN servers. |
 | [`@roboserver/client`](packages/client) | browsers (signaling also in Node.js 22+) | `RobotNode` and `ControlNode` (broker connection), `Session` (signaling), and `PeerLink` (the WebRTC connection). |
-| [`@roboserver/client-node`](packages/client-node) | Node.js | `NodePeerLink`: the robot side of a peer link in Node.js, via node-datachannel. Sends already-encoded H.264 video (no re-encoding) and JSON messages to browser controllers. Includes `H264FrameSplitter` for encoder output. |
+| [`@roboserver/client-node`](packages/client-node) | Node.js | `NodePeerLink`: the robot side of a peer link in Node.js, via node-datachannel. Sends already-encoded H.264 video (no re-encoding, no adaptation) and JSON messages to browser controllers. Includes `H264FrameSplitter` for encoder output. For video that adapts to each viewer, use `PeerLink` from `@roboserver/client` with libwebrtc (`@roamhq/wrtc`) instead, as the Raspberry Pi example does. |
 | [`@roboserver/config`](packages/config) | anywhere (file loading in Node.js) | Config file schema, validation, merging, and loading. |
 
 ## 3. Architecture
@@ -124,7 +124,7 @@ The broker's part ends with the candidate exchange at step 22. Once the two side
 | Technology | Role in RoboServer |
 | --- | --- |
 | **WebSocket** | The connection from each endpoint to the broker. It carries registration, discovery, presence events, and signaling as small JSON request/response/event messages. WebSocket rather than REST is used because the broker must push to endpoints: connection requests, presence changes, relayed signals. |
-| **WebRTC** | The direct robot-to-controller connection, built into browsers. It carries the media tracks (H.264 video to start, plus audio) and one **data channel** for JSON messages. The data channel is ordered and reliable by default, and supports both one-way messages and requests with timeouts. |
+| **WebRTC** | The direct robot-to-controller connection, built into browsers. It carries the media tracks (video and audio) and one **data channel** for JSON messages. The data channel is ordered and reliable by default, and supports both one-way messages and requests with timeouts. |
 | **ICE** | Interactive Connectivity Establishment, the part of WebRTC that finds a working network path. Each side gathers **candidates**: its local addresses, its public address (via STUN), and a relay address (via TURN). The two sides exchange candidates through the broker, test them in pairs, and use the best pair that works. |
 | **STUN** | A device behind a home router doesn't know its own public address. It asks a STUN server, which replies with the address it sees. That address becomes a candidate other peers can try. STUN is cheap and only helps with discovery; no media passes through it. |
 | **TURN** | When no direct path works, for example on mobile networks or strict firewalls, a TURN server relays the media between the two sides. This costs server bandwidth, so it requires credentials. Every TURN server also answers STUN. |
@@ -325,7 +325,7 @@ The page must be opened at `localhost`, because browsers only allow camera acces
 
 #### Raspberry Pi
 
-[examples/robot/pi](examples/robot/pi) is a robot-node that runs on a Raspberry Pi in Node.js. It streams a camera (video only, no audio) to every connected controller, and repeats back any message it receives. It finds the camera itself: a Raspberry Pi ribbon-cable camera through `rpicam-vid`, or a USB webcam through ffmpeg. H.264 from the camera or the Pi's encoder is sent as is; only cameras without H.264 are encoded on the Pi.
+[examples/robot/pi](examples/robot/pi) is a robot-node that runs on a Raspberry Pi in Node.js. It streams a camera (video only, no audio) to every connected controller, and repeats back any message it receives. It finds the camera itself: a Raspberry Pi ribbon-cable camera through `rpicam-vid`, or a USB webcam through ffmpeg. The camera's raw frames go to WebRTC itself (libwebrtc, via `@roamhq/wrtc`), which encodes VP8 separately for each controller and adapts bitrate and frame rate to that controller's connection. The robot also moves each controller between full, half and quarter size, so a phone on a weak link gets a smaller image without affecting the others.
 
 On the Pi (64-bit Raspberry Pi OS, camera connected, Node.js 22.12+):
 

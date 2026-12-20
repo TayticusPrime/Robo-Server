@@ -10,30 +10,36 @@ Use it with the blue CONTROLLER page ([examples/controller/browser](../../contro
 ## How it works
 
 ```
-capture command ──H.264──► H264FrameSplitter ──frames──► NodePeerLink (one per controller) ──WebRTC──► browser
+capture command ──raw frames──► ladder (full, 1/2, 1/4 size) ──► PeerLink + libwebrtc (one per controller) ──WebRTC──► browser
 ```
+
+The camera delivers raw, unencoded frames. WebRTC itself (Google's libwebrtc, via [`@roamhq/wrtc`](https://github.com/WonderInventions/node-webrtc)) encodes them, separately for each controller, in VP8. That gives each viewer the same adaptation a browser video call has:
+
+- **Bitrate and frame rate follow the connection.** libwebrtc estimates each viewer's bandwidth from its feedback (congestion control), steers its encoder to match, and drops frames when needed. It also sends a fresh keyframe whenever a viewer loses one.
+- **Resolution follows too.** wrtc's video source ignores libwebrtc's own requests to lower the resolution. So the robot offers the camera image at full, half and quarter size, and moves each viewer between them based on libwebrtc's bandwidth estimate and CPU load. A viewer starts at half size, moves up once the estimate allows, and moves down when the connection or the CPU can't keep up. The robot logs each change.
+- **Viewers don't affect each other.** A phone on a weak link gets a small image without lowering the quality for a laptop on the same network.
+- **Every browser can play it.** Every WebRTC browser supports VP8, including Firefox without the OpenH264 plugin.
 
 The capture command depends on the camera. With the default `--source auto`, the robot uses a ribbon-cable camera if `rpicam-vid` lists one, otherwise the first USB webcam.
 
-| Camera | Capture command | Encoding |
+| Camera | Capture command | Camera format used |
 | --- | --- | --- |
-| Raspberry Pi camera (ribbon cable) | `rpicam-vid` (or `libcamera-vid` on older systems) | The Pi's hardware encoder; in software on a Pi 5 |
-| USB webcam that outputs H.264 itself | `ffmpeg` | None: the camera's H.264 is passed through |
-| Other USB webcam (MJPEG or raw) | `ffmpeg` | `libx264` in software on the Pi (fast, low-latency settings) |
+| Raspberry Pi camera (ribbon cable) | `rpicam-vid --codec yuv420` (or `libcamera-vid` on older systems) | Raw frames |
+| USB webcam | `ffmpeg` (V4L2), converted to raw frames | MJPEG if offered, else raw, else the camera's H.264 (decoded) |
 
 - **`rpicam-vid` only supports Raspberry Pi cameras.** It ignores USB webcams and reports "no cameras available", even though libcamera lists them. USB webcams go through ffmpeg instead.
-- **For a USB webcam**, the robot asks ffmpeg which formats the camera offers and logs them. It prefers H.264, then MJPEG, then raw frames, and picks the requested size or the closest smaller one the camera offers.
-- **The robot sends the H.264 frames as they are.** Nothing is re-encoded in Node. (Earlier attempts that decoded with ffmpeg and re-encoded in Node were slow and fragile.)
-- **One camera process serves every controller.** It starts when the first controller connects and stops 10 seconds after the last one leaves.
-- **A keyframe every second, with the stream headers repeated.** A controller joining at any moment starts seeing video within a second. For a USB webcam's own H.264, the camera decides how often keyframes come; the stream headers are still repeated.
+- **For a USB webcam**, the robot asks ffmpeg which formats the camera offers and logs them. It picks the requested size or the closest smaller one the camera offers.
+- **For a Raspberry Pi camera, the width is rounded down to a multiple of 64.** `rpicam-vid` pads each row to that alignment, and the robot reads fixed-size frames.
+- **One camera process serves every controller.** It starts when the first controller connects and stops 10 seconds after the last one leaves. Smaller sizes are only computed while a viewer uses them.
 - **If the camera fails to start, the robot retries with increasing delays** (2 s, then 4 s). After 3 failures in a row, it waits for the next controller to connect before trying again.
-- **WebRTC comes from [`@roboserver/client-node`](../../../packages/client-node)** (node-datachannel). It speaks the same protocol as the browser pages, and uses the STUN/TURN servers the broker hands out.
+- **Signaling and the data channel use the same `PeerLink` as the browser pages,** and the STUN/TURN servers the broker hands out.
+- **Encoding costs CPU on the Pi.** Each viewer has its own VP8 encoder. A Pi 5 handles 720p for a viewer or two. When the CPU can't keep up, libwebrtc reports it and the robot lowers that viewer's size. For many viewers, lower `--width`/`--height`/`--fps`.
 
 ## Requirements
 
 - **A Raspberry Pi running 64-bit Raspberry Pi OS** (Bookworm or later), with a camera connected:
-  - Pi 3, 4, 5, and Zero 2 W can all run the 64-bit OS.
-  - node-datachannel ships ready-made binaries for 64-bit ARM only. On 32-bit Pi OS it would have to be compiled from source.
+  - Pi 4 and Pi 5 are recommended, since video is encoded in software. Pi 3 and Zero 2 W can run the 64-bit OS, but expect small sizes only.
+  - `@roamhq/wrtc` ships ready-made binaries for 64-bit ARM (and for Windows, macOS and x64 Linux), but not for 32-bit Pi OS.
 - **For a Raspberry Pi camera:** `rpicam-hello --list-cameras` lists it. Install the tools with `sudo apt install rpicam-apps` if needed.
 - **For a USB webcam:** ffmpeg, from `sudo apt install ffmpeg`. Check the camera with `ffmpeg -hide_banner -f v4l2 -list_formats all -i /dev/video0`.
 - **Node.js 22.12 or newer.** Check with `node --version`. Raspberry Pi OS's own `nodejs` package is older, so install it from NodeSource:
@@ -41,7 +47,6 @@ The capture command depends on the camera. With the default `--source auto`, the
   curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
   sudo apt install -y nodejs
   ```
-- **The Pi 5 has no hardware H.264 encoder.** There, video is encoded in software unless a USB webcam supplies H.264 itself. If it struggles, try `--width 640 --height 480 --fps 15`.
 
 ## Set up
 
@@ -73,15 +78,14 @@ npm run example:robot-pi
 npm start
 ```
 
-Then open the CONTROLLER page, press **Connect to broker**, and **Connect** next to "Pi camera robot". Messages you send come straight back. The robot's console shows each controller connecting, the network route it took (e.g. `srflx ↔ relay (UDP)`), and each echoed message.
+Then open the CONTROLLER page, press **Connect to broker**, and **Connect** next to "Pi camera robot". Messages you send come straight back. The robot's console shows each controller connecting, the network route it took (e.g. `srflx ↔ relay (udp)`), each size change with the bandwidth estimate behind it (e.g. `down from 1280x720 to 640x360 (estimate 600 kbps)`), and each echoed message.
 
 Options, passed after `--` (e.g. `npm start -- --width 640 --height 480`):
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `--width`, `--height` | `1280`, `720` | Video size |
-| `--fps` | `30` | Frame rate (also the keyframe interval: one per second) |
-| `--bitrate` | `2000000` | Target bitrate in bits per second |
+| `--width`, `--height` | `1280`, `720` | Largest video size. Half and quarter of it are offered as well. |
+| `--fps` | `30` | Camera frame rate. libwebrtc may send fewer frames to a viewer on a slow link. |
 | `--source` | `auto` | `auto` finds the camera. `csi` forces the Raspberry Pi camera, and `usb` forces a USB webcam. `test` uses an ffmpeg test pattern, to try it on any computer with ffmpeg installed. |
 | `--device` | first USB webcam | USB webcam device, e.g. `/dev/video2` |
 | `--config`, `-c` | `roboserver.config.json` | Config file |
@@ -90,7 +94,7 @@ To keep it running after you log out, use `tmux`, `screen`, or a systemd service
 
 ## Try it without a Pi
 
-On any computer with Node.js and ffmpeg (with libx264):
+On any computer with Node.js and ffmpeg:
 
 ```sh
 npm run build
@@ -107,6 +111,6 @@ npm start -w examples/robot/pi -- --source test
 | ffmpeg errors in the `[ffmpeg]` lines for a USB webcam | Check the formats and sizes it offers (see Requirements), then pick one with `--width`/`--height`/`--fps`. Another program may also be using the camera. |
 | `Neither rpicam-vid nor libcamera-vid was found` | `sudo apt install rpicam-apps` (for Raspberry Pi cameras) |
 | Camera errors in the `[rpicam-vid]` lines | `rpicam-hello --list-cameras`; check the ribbon cable; on older OS releases, enable the camera in `raspi-config` |
-| Controller connects but no video | The controller's browser needs H.264 (Edge, Chrome, Safari, and Firefox all have it; Firefox may download it on first use). The robot logs a warning if the offer had no usable H.264. |
+| Video is small or blurry on one viewer | That viewer's connection or the Pi's CPU is the limit. The robot's `[video]` lines show the size, the estimate, and `limited by bandwidth` or `limited by cpu`. On Wi-Fi, a relayed route (`relay` in the route) adds a detour through the TURN server. |
 | Video only works on the same network | The broker config needs a reachable TURN server; see [examples/broker/README.md](../../broker/README.md) |
-| `Cannot find module ... node-datachannel` on the Pi | Use 64-bit Raspberry Pi OS (`uname -m` should print `aarch64`), then `npm ci` again |
+| `Cannot find module ... wrtc` or `wrtc-linux-...` on the Pi | Use 64-bit Raspberry Pi OS (`uname -m` should print `aarch64`), then `npm ci` again |

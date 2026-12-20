@@ -507,7 +507,27 @@ robot.on('session', (session) => {
 | `close(reason?)` | Close the link and its session. |
 | Events | `state`, `open`, `track`, `message`, `closed` |
 
-Options: `localStream`, `receive` (controller only), `iceServers` (default `session.iceServers`, i.e. the broker's servers plus local additions; a list here replaces that), `iceTransportPolicy` (`"relay"` forces TURN, handy for testing a TURN server), `connectTimeoutMs`, `requestTimeoutMs`, and `RTCPeerConnection` (to supply an implementation where there's no global one).
+Options: `localStream`, `receive` (controller only), `iceServers` (default `session.iceServers`, i.e. the broker's servers plus local additions; a list here replaces that), `iceTransportPolicy` (`"relay"` forces TURN, handy for testing a TURN server), `connectTimeoutMs`, `requestTimeoutMs`, and `RTCPeerConnection` and `MediaStream` (to supply implementations where there are no global ones).
+
+#### In Node.js with libwebrtc
+
+`PeerLink` also runs in Node.js with a WebRTC library that follows the browser API, such as [`@roamhq/wrtc`](https://github.com/WonderInventions/node-webrtc) (Google's libwebrtc). Pass its classes:
+
+```ts
+import wrtc from '@roamhq/wrtc';
+import { PeerLink } from '@roboserver/client';
+
+const source = new wrtc.nonstandard.RTCVideoSource(); // feed it raw I420 frames with source.onFrame(...)
+robot.on('session', (session) => {
+  const link = PeerLink.open(session, {
+    localStream: new wrtc.MediaStream([source.createTrack()]),
+    RTCPeerConnection: wrtc.RTCPeerConnection,
+    MediaStream: wrtc.MediaStream,
+  });
+});
+```
+
+libwebrtc encodes the frames for each connection (VP8, VP9 or AV1; this build has no H.264), and adapts bitrate and frame rate to the connection, as a browser does. wrtc's video source doesn't lower the resolution on its own; [examples/robot/pi](../examples/robot/pi) shows one way to do it. This is how the Raspberry Pi example works.
 
 Closing either side closes the session too, and the session closing closes the link. If the direct connection drops, the link reports `disconnected` or `failed`; automatic recovery (ICE restart) isn't built yet.
 
@@ -516,6 +536,8 @@ Closing either side closes the session too, and the session closing closes the l
 Implements: PEER-15, PEER-18, PEER-19.
 
 `NodePeerLink` is the robot side of a peer link for Node.js, built on node-datachannel. It uses the same signals and the same data channel as `PeerLink`, so browser controllers connect to it unchanged.
+
+It suits a source that already produces H.264, sent without re-encoding. It doesn't adapt to the connection: node-datachannel has no bandwidth estimation, and an external encoder can't be steered by it. For video that adapts to each viewer, use `PeerLink` with libwebrtc (above).
 
 ```ts
 import { RobotNode } from '@roboserver/client';
@@ -541,7 +563,7 @@ robot.on('session', (session) => {
 - **ICE servers.** It uses `session.iceServers` (the broker's, plus local ones), converted to node-datachannel's format. `stuns:` URLs are skipped.
 - **Members:** `ready`, `state`, `isOpen`, `isVideoOpen`, `send`, `request`, `onRequest`, `sendVideoFrame`, `selectedPath()` (the route's candidate types and addresses), and `close`. Events: `state`, `open`, `videoopen`, `message`, `closed`.
 - **Shutdown.** Call `releaseWebRTC()` when shutting down, so node-datachannel lets the process exit.
-- **Limits so far:** robot side only (it answers; it doesn't offer). No renegotiation. No receiving media.
+- **Limits so far:** robot side only (it answers; it doesn't offer). No renegotiation. No receiving media. No bitrate or quality adaptation.
 
 ## Configuration defaults
 

@@ -11,8 +11,8 @@
     "node": ">=22.12"
   },
   "dependencies": {
+    "@roamhq/wrtc": "^0.10.0",
     "@roboserver/client": "0.1.0",
-    "@roboserver/client-node": "0.1.0",
     "@roboserver/config": "0.1.0"
   }
 }

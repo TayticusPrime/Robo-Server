@@ -168,6 +168,7 @@ The protocol is described in [signaling.md](signaling.md).
 | PEER-18 | A Node.js robot sends already-encoded H.264 frames without re-encoding, answering with the controller's offered H.264 payload type (constrained baseline preferred, packetization-mode 1). Frames before the first keyframe are skipped. | Done |
 | PEER-19 | Media sections a Node.js robot doesn't send are answered as inactive, so the controller doesn't wait for them (e.g. audio on a video-only robot). | Done |
 | PEER-20 | Controller side of the peer link in Node.js. | Backlog |
+| PEER-21 | `PeerLink` runs in Node.js with a browser-compatible WebRTC library (e.g. `@roamhq/wrtc`): `RTCPeerConnection` and `MediaStream` can be passed in, and signals are sent as plain objects (no `toJSON()` needed). | Done |
 | PEER-16 | Robot can add a kind of media the controller didn't originally ask for (needs the controller to re-offer). | Backlog |
 
 ## CFG: Configuration file
@@ -199,9 +200,11 @@ The protocol is described in [signaling.md](signaling.md).
 | EX-06 | The controller page shows live connection stats: state, resolution, frame rate, bitrate, round-trip time, and whether the path is direct. | Done |
 | EX-07 | The controller page can be opened from another device on the network. | Built; not yet tried on a second device |
 | EX-08 | The pages take URL options to start, connect, and send a message automatically, for quick checks. | Done |
-| EX-09 | A Raspberry Pi robot example in Node.js (`examples/robot/pi`): streams the Pi camera (rpicam-vid or libcamera-vid, H.264, no audio) to every controller and repeats back any message. | Built; tested with an ffmpeg H.264 source, direct and through the deployed TURN server; not yet run on a Pi |
+| EX-09 | A Raspberry Pi robot example in Node.js (`examples/robot/pi`): streams the Pi camera (no audio) to every controller and repeats back any message. | Done with H.264 on a Pi 5 with a USB webcam, through the deployed broker, to Chrome. The libwebrtc version (EX-18) has only been tried on Windows with the test pattern. Ribbon-cable camera not yet tried. |
+| EX-18 | The Pi robot sends raw camera frames to libwebrtc (`@roamhq/wrtc`), which encodes VP8 per controller and adapts bitrate and frame rate to each connection. | Done locally (test pattern, headless Edge: VP8 1280x720 at about 29 fps); not yet tried on a Pi |
+| EX-19 | The Pi robot adapts resolution per controller: the camera image is offered at full, 1/2 and 1/4 size, and each viewer moves between them using libwebrtc's bandwidth estimate and its CPU-limit flag (start at 1/2; down after 2 bad checks, up after 3 good ones, checked every 2 s). Each change is logged. | Built; switching up checked end to end, switching down checked with scripted stats only |
 | EX-14 | The Pi camera runs once for all controllers, starts with the first and stops 10 s after the last, and restarts if it exits while in use, with increasing delays, giving up after 3 failed starts in a row until the next controller connects. | Built |
-| EX-16 | The Pi example supports USB webcams (V4L2) through ffmpeg: it passes the camera's own H.264 through when offered, otherwise encodes MJPEG or raw frames with libx264. `--source auto` picks a ribbon-cable camera if `rpicam-vid` lists one, else the first USB webcam. | Built; format parsing and the pass-through path tested on Windows; not yet run with a real webcam |
+| EX-16 | The Pi example supports USB webcams (V4L2) through ffmpeg, converted to raw frames (MJPEG preferred, then raw, then the camera's H.264, decoded). `--source auto` picks a ribbon-cable camera if `rpicam-vid` lists one, else the first USB webcam. | Built; MJPEG capture worked on a Pi 5 in the H.264 version |
 | EX-15 | The Pi example can use an ffmpeg test pattern (`--source test`) to run on any computer. | Done |
 | EX-13 | Examples are grouped by role, then platform: `examples/broker`, `examples/robot/<platform>`, `examples/controller/<platform>`. | Done |
 | EX-10 | The example broker config lists the deployed STUN/TURN server; the pages show which ICE servers they use. | Done |

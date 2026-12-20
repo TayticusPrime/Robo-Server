@@ -50,6 +50,11 @@ export interface NodePeerLinkEvents {
   open: undefined;
   /** The video track is open: `sendVideoFrame()` now sends. */
   videoopen: undefined;
+  /**
+   * Video was enabled but can't be sent on this link, e.g. the controller's browser offered no
+   * H.264. `offered` lists the video codecs it did offer.
+   */
+  videounavailable: { reason: string; offered: string[] };
   /** A message sent with `send()` by the other side. */
   message: unknown;
   closed: { reason: string };
@@ -103,6 +108,8 @@ export class NodePeerLink extends Emitter<NodePeerLinkEvents> {
   private readonly tracks: Track[] = [];
 
   private videoTrack: Track | null = null;
+  /** Reported once the data channel opens, so the application can tell the controller why. */
+  private pendingVideoUnavailable: { reason: string; offered: string[] } | null = null;
   private rtpConfig: RtpPacketizationConfig | null = null;
   private videoOpen = false;
   private sentKeyframe = false;
@@ -163,6 +170,7 @@ export class NodePeerLink extends Emitter<NodePeerLinkEvents> {
       this.channelOpen = true;
       this.settleReady();
       this.emit('open', undefined);
+      if (this.pendingVideoUnavailable) this.emit('videounavailable', this.pendingVideoUnavailable);
     });
     this.channel.onMessage((msg) => {
       if (typeof msg === 'string') this.rpc.handleMessage(msg);
@@ -317,7 +325,10 @@ export class NodePeerLink extends Emitter<NodePeerLinkEvents> {
           videoAssigned = true;
           continue;
         }
-        this.warn('the controller offered no usable H.264 (packetization-mode=1); video not sent');
+        const offered = describeCodecs(m);
+        const reason = `the controller offered no usable H.264 (packetization-mode=1); it offered: ${offered.join(', ') || 'nothing'}`;
+        this.warn(`${reason}; video not sent`);
+        this.pendingVideoUnavailable = { reason, offered };
       }
       const first = m.codecs[0];
       if (!first) continue;
@@ -336,6 +347,7 @@ export class NodePeerLink extends Emitter<NodePeerLinkEvents> {
     }
     if (this.options.video === 'h264' && !videoAssigned && !media.some((m) => m.kind === 'video')) {
       this.warn('the controller did not ask for video; video not sent');
+      this.pendingVideoUnavailable = { reason: 'the controller did not ask for video', offered: [] };
     }
   }
 
@@ -416,4 +428,16 @@ export class NodePeerLink extends Emitter<NodePeerLinkEvents> {
     this.emit('closed', { reason });
     if (closeSession) await this.session.close(reason).catch(() => {});
   }
+}
+
+/** Codec names in an offered media section, e.g. "VP8", "H264 (packetization-mode=0)". */
+function describeCodecs(media: SdpMedia): string[] {
+  const names: string[] = [];
+  for (const c of media.codecs) {
+    const name = c.name.toUpperCase();
+    if (name === 'RTX' || name === 'RED' || name === 'ULPFEC' || name === 'FLEXFEC-03') continue;
+    const label = name === 'H264' ? `H264 (${/packetization-mode=1/.test(c.fmtp) ? 'packetization-mode=1' : 'packetization-mode=0'})` : name;
+    if (!names.includes(label)) names.push(label);
+  }
+  return names;
 }

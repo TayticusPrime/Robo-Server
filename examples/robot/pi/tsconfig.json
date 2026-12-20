@@ -9,7 +9,6 @@
   "include": ["src"],
   "references": [
     { "path": "../../../packages/client" },
-    { "path": "../../../packages/client-node" },
     { "path": "../../../packages/config" }
   ]
 }
