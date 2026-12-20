@@ -252,10 +252,7 @@ async function connectRobot(robot: EndpointInfo): Promise<void> {
 
   current.on('track', ({ track }) => {
     terminal.system(`Receiving ${track.kind} from "${robot.name}"`);
-    video.play().catch((err: DOMException) => {
-      // AbortError just means a newer play() superseded this one.
-      if (err.name === 'NotAllowedError') terminal.system('Press play on the video to start it (browser autoplay rule)');
-    });
+    playVideo();
   });
   current.on('state', ({ state }) => terminal.system(`Link with "${robot.name}": ${state}`, state === 'failed' ? 'error' : 'info'));
   current.on('open', () => {
@@ -280,6 +277,30 @@ async function connectRobot(robot: EndpointInfo): Promise<void> {
   });
   current.ready.catch((err: Error) => terminal.system(`Link did not open: ${err.message}`, 'error'));
   startStats();
+}
+
+/**
+ * Start the video. Browsers only autoplay with sound after the user has interacted with the page,
+ * which isn't the case when the page reconnects by itself after a refresh. Then start it muted
+ * (always allowed) and unmute on the next click or key press.
+ */
+function playVideo(): void {
+  video.play().catch((err: DOMException) => {
+    // AbortError just means a newer play() superseded this one.
+    if (err.name !== 'NotAllowedError' || video.muted) return;
+    video.muted = true;
+    video.play().then(
+      () => {
+        terminal.system('Video started muted (browser autoplay rule); click anywhere on the page to turn sound on');
+        const unmute = () => {
+          video.muted = false;
+          for (const type of ['pointerdown', 'keydown'] as const) document.removeEventListener(type, unmute, true);
+        };
+        for (const type of ['pointerdown', 'keydown'] as const) document.addEventListener(type, unmute, true);
+      },
+      () => terminal.system('Press play on the video to start it (browser autoplay rule)'),
+    );
+  });
 }
 
 async function disconnectRobot(): Promise<void> {
