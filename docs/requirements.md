@@ -210,3 +210,4 @@ The protocol is described in [signaling.md](signaling.md).
 | EX-10 | The example broker config lists the deployed STUN/TURN server; the pages show which ICE servers they use. | Done |
 | EX-11 | A script starts the broker and a coturn TURN/STUN server side by side on Linux, generating coturn's config from the broker config. The TURN host may be an IP or a domain name (looked up in DNS). | Built; not yet run on the VM |
 | EX-12 | The pages take `?relay` to force media through TURN. | Done |
+| EX-20 | The controller page survives a refresh: it reconnects to the broker and robot it was connected to (with a new controller ID and a new session), keeps its message log, and logs leaving and reconnecting. Stored per tab in sessionStorage; disconnecting by hand is remembered too. The log has a Clear button. | Done (headless Edge) |

@@ -360,8 +360,10 @@ The page shows:
 
 - the robot's video and audio (video only from the Raspberry Pi robot)
 - a live stats line: state, resolution, frame rate, bitrate, round-trip time, and whether the path is direct or relayed
-- a terminal for messages
+- a terminal for messages, with a **Clear** button
 - after connecting, the STUN/TURN servers it received
+
+**Refreshing the page** reconnects to the broker and robot it was connected to, and keeps the message log, with the reload noted in it. A new session is opened with the robot; the old one ended with the page. This is per browser tab, and pressing a disconnect button means it stays disconnected after a refresh.
 
 **From another device:** the page is also served on your local network at `http://<this-PC's-IP>:5174`. A controller on a different network can use the deployed broker and TURN server too. It still needs somewhere to load the page from, though, because only this PC's dev server serves it for now.
 

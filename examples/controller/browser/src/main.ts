@@ -5,6 +5,9 @@
  * URL options: ?connect=<robot-id> connects to the broker and that robot immediately;
  * ?send=<text> sends one message as soon as the link opens;
  * ?relay sends all media through the TURN server (to test it).
+ *
+ * After a refresh, the page reconnects to the broker and robot it was connected to, and keeps its
+ * message log. Both are stored per browser tab (sessionStorage); the controller ID is new each time.
  */
 import { ControlNode, PeerLink, type EndpointInfo } from '@roboserver/client';
 import { parseConfig, resolveControlConfig, type RoboServerConfig } from '@roboserver/config';
@@ -24,8 +27,9 @@ const video = el<HTMLVideoElement>('remote');
 const statsLine = el<HTMLDivElement>('stats');
 const sendForm = el<HTMLFormElement>('send-form');
 const messageInput = el<HTMLInputElement>('message');
+const clearButton = el<HTMLButtonElement>('clear-button');
 
-const terminal = new Terminal(el('terminal'));
+const terminal = new Terminal(el('terminal'), 'roboserver.controller.log');
 const robots = new Map<string, EndpointInfo>();
 const params = new URLSearchParams(location.search);
 
@@ -38,6 +42,39 @@ let lastVideoBytes: { bytes: number; time: number } | null = null;
 let autoConnectTarget = params.get('connect');
 let autoSendText = params.get('send');
 const relayOnly = params.has('relay');
+
+// ---------------------------------------------------------------------------
+// What to restore after a refresh
+// ---------------------------------------------------------------------------
+
+interface SavedState {
+  /** Connected to the broker (or trying to), with these inputs. */
+  broker: { url: string; name: string } | null;
+  /** Linked to this robot. */
+  robot: { id: string; name: string } | null;
+}
+
+const STATE_KEY = 'roboserver.controller.state';
+/** Set while the page unloads, so the connections closing then are not saved as "disconnected". */
+let leaving = false;
+
+function loadState(): SavedState {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(STATE_KEY) ?? 'null') as Partial<SavedState> | null;
+    return { broker: s?.broker ?? null, robot: s?.robot ?? null };
+  } catch {
+    return { broker: null, robot: null };
+  }
+}
+
+function saveState(change: Partial<SavedState>): void {
+  if (leaving) return;
+  try {
+    sessionStorage.setItem(STATE_KEY, JSON.stringify({ ...loadState(), ...change }));
+  } catch {
+    // Storage unavailable: the page works, it just won't reconnect after a refresh.
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Setup
@@ -75,6 +112,7 @@ async function connectBroker(): Promise<void> {
     return;
   }
 
+  saveState({ broker: { url: brokerUrlInput.value.trim(), name: nameInput.value.trim() } });
   brokerUrlInput.disabled = nameInput.disabled = true;
   brokerButton.textContent = 'Disconnect from broker';
   control = new ControlNode(settings);
@@ -104,10 +142,15 @@ async function connectBroker(): Promise<void> {
 }
 
 async function disconnectBroker(): Promise<void> {
+  autoConnectTarget = null;
+  saveState({ broker: null });
   await disconnectRobot();
   const current = control;
   control = null;
-  if (current) await current.stop();
+  if (current) {
+    await current.stop();
+    terminal.system('Disconnected from the broker');
+  }
   robots.clear();
   renderRobots();
   setStatus('stopped');
@@ -123,6 +166,10 @@ async function refreshRobots(): Promise<void> {
     for (const robot of list) robots.set(robot.id, robot);
     renderRobots();
     maybeAutoConnect();
+    if (autoConnectTarget) {
+      // Still set only if the robot isn't live yet (connecting clears it).
+      terminal.system(`Waiting for robot "${robots.get(autoConnectTarget)?.name ?? autoConnectTarget}" to come online`);
+    }
   } catch (err) {
     terminal.system(`Could not list robots: ${(err as Error).message}`, 'error');
   }
@@ -179,6 +226,7 @@ function maybeAutoConnect(): void {
 
 async function connectRobot(robot: EndpointInfo): Promise<void> {
   if (!control) return;
+  autoConnectTarget = null;
   if (link) await disconnectRobot();
 
   terminal.system(`Connecting to robot "${robot.name}"...`);
@@ -196,6 +244,7 @@ async function connectRobot(robot: EndpointInfo): Promise<void> {
   });
   link = current;
   linkedRobot = robot;
+  saveState({ robot: { id: robot.id, name: robot.name } });
   video.srcObject = current.remoteStream;
   videoTitle.textContent = `Video from "${robot.name}"`;
   disconnectButton.hidden = false;
@@ -221,6 +270,7 @@ async function connectRobot(robot: EndpointInfo): Promise<void> {
     if (link !== current) return;
     link = null;
     linkedRobot = null;
+    saveState({ robot: null });
     video.srcObject = null;
     videoTitle.textContent = 'Robot video';
     disconnectButton.hidden = true;
@@ -338,6 +388,14 @@ video.addEventListener('emptied', () => {
   lastVideoSize = '';
 });
 
+clearButton.addEventListener('click', () => terminal.clear());
+
+// Refresh or close: note it in the (stored) log, and keep the saved state as it is.
+window.addEventListener('pagehide', () => {
+  leaving = true;
+  if (control) terminal.system(linkedRobot ? `Page closed or reloaded; leaving robot "${linkedRobot.name}" and the broker` : 'Page closed or reloaded; leaving the broker');
+});
+
 sendForm.addEventListener('submit', (ev) => {
   ev.preventDefault();
   const text = messageInput.value.trim();
@@ -350,8 +408,19 @@ fileConfig = await loadFileConfig();
 brokerUrlInput.value =
   fileConfig.control?.brokerUrl ?? fileConfig.client?.brokerUrl ?? `ws://${location.hostname || 'localhost'}:8080`;
 nameInput.value = fileConfig.control?.name ?? '';
-terminal.system('Ready. Press "Connect to broker", then pick a robot.');
-if (autoConnectTarget) void connectBroker();
+
+const saved = loadState();
+if (saved.broker && !autoConnectTarget) {
+  // Connected before the refresh: connect again, then re-open the robot once it is listed.
+  brokerUrlInput.value = saved.broker.url;
+  nameInput.value = saved.broker.name;
+  terminal.system(saved.robot ? `Page reloaded; reconnecting to the broker and robot "${saved.robot.name}"` : 'Page reloaded; reconnecting to the broker');
+  autoConnectTarget = saved.robot?.id ?? null;
+  void connectBroker();
+} else {
+  terminal.system('Ready. Press "Connect to broker", then pick a robot.');
+  if (autoConnectTarget) void connectBroker();
+}
 
 /** STUN/TURN URLs in use, without credentials. */
 function describeIceServers(servers: { urls: string | string[] }[]): string {

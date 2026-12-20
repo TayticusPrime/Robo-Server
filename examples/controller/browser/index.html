@@ -39,7 +39,10 @@
       </section>
 
       <section class="panel terminal-panel">
-        <h2>Messages</h2>
+        <div class="row">
+          <h2>Messages</h2>
+          <button id="clear-button" class="secondary" type="button">Clear</button>
+        </div>
         <div id="terminal" class="terminal" aria-live="polite"></div>
         <form id="send-form" class="send-form">
           <input id="message" placeholder="Message to the robot" autocomplete="off" />
