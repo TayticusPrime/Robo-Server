@@ -7,17 +7,25 @@ import {
   RoboServerError,
   RpcConnection,
   SessionCloseReason,
+  type AuthChallenge,
+  type AuthHelloResult,
+  type AuthRefreshResult,
+  type Credential,
   type EndpointInfo,
   type IceServer,
   type RegisterParams,
+  type PrincipalInfo,
   type RegisterResult,
   type Role,
   type SessionClosedEvent,
+  type SessionTokenEvent,
   type SessionInfo,
   type SessionSignalEvent,
+  type TokenKey,
 } from '@roboserver/protocol';
 import { Emitter } from './emitter.js';
-import { Session, type SessionTransport } from './session.js';
+import { SessionTokenVerifier, type PublicJwk } from '@roboserver/security';
+import { Session, type SessionSecurity, type SessionTransport } from './session.js';
 
 /** Constructor compatible with the standard browser WebSocket. */
 export type WebSocketConstructor = new (url: string) => WebSocket;
@@ -35,6 +43,28 @@ export interface ReconnectOptions {
   maxAttempts?: number;
 }
 
+/** Produces the credential that proves this endpoint's identity (your CA adapter's client side). */
+export interface CredentialSource {
+  getCredential(challenge: AuthChallenge): Promise<Credential>;
+}
+
+export interface ClientSecurityOptions {
+  /** Called at every (re)registration and refresh with the broker's fresh challenge. */
+  credentials: CredentialSource;
+  /** Refuse ws:// broker URLs; credentials only travel over wss://. Default false. */
+  requireTls?: boolean;
+}
+
+/** What the broker said about security at registration. */
+export interface BrokerSecurityInfo {
+  /** Who this endpoint was authenticated as. */
+  principal: PrincipalInfo;
+  /** The broker's ID (issuer of session tokens). */
+  brokerId: string;
+  /** Public keys that verify the broker's session tokens. */
+  tokenKeys: TokenKey[];
+}
+
 export interface BrokerClientOptions {
   /** Broker WebSocket URL, e.g. ws://localhost:8080 */
   brokerUrl: string;
@@ -50,6 +80,11 @@ export interface BrokerClientOptions {
   useBrokerIceServers?: boolean;
   /** WebSocket implementation. Defaults to the global `WebSocket` (browsers, Node 22+). */
   WebSocket?: WebSocketConstructor;
+  /**
+   * Require an authenticated broker and authenticate to it. When set, the client refuses a broker
+   * without security instead of silently connecting unprotected. Omit for no security.
+   */
+  security?: ClientSecurityOptions;
 }
 
 export interface BrokerClientEvents {
@@ -67,7 +102,17 @@ interface StartWaiter {
   reject: (err: Error) => void;
 }
 
-const FATAL_REGISTER_CODES: ReadonlySet<string> = new Set([ErrorCode.BadRequest, ErrorCode.IdConflict]);
+/** Registration errors that retrying won't fix. */
+const FATAL_REGISTER_CODES: ReadonlySet<string> = new Set([
+  ErrorCode.BadRequest,
+  ErrorCode.IdConflict,
+  ErrorCode.AuthRequired,
+  ErrorCode.AuthFailed,
+  ErrorCode.Forbidden,
+]);
+
+/** Refresh the credential this long before it expires. */
+const REFRESH_MARGIN_MS = 60_000;
 
 /**
  * Shared connection logic for robot-nodes and control-nodes: one WebSocket to the broker,
@@ -85,6 +130,9 @@ export abstract class BrokerClient<Events extends BrokerClientEvents> extends Em
   private readonly localIceServers: IceServer[];
   private readonly useBrokerIceServers: boolean;
   private brokerIceServers: IceServer[] = [];
+  private readonly security: ClientSecurityOptions | undefined;
+  private securityInfo: BrokerSecurityInfo | null = null;
+  private refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
   private socket: WebSocket | null = null;
   private rpc: RpcConnection | null = null;
@@ -115,6 +163,12 @@ export abstract class BrokerClient<Events extends BrokerClientEvents> extends Em
     this.WebSocketImpl = options.WebSocket;
     this.localIceServers = options.iceServers ? options.iceServers.map((s) => ({ ...s })) : [];
     this.useBrokerIceServers = options.useBrokerIceServers ?? true;
+    this.security = options.security;
+  }
+
+  /** Security details from the latest registration, or null without security. */
+  get brokerSecurity(): BrokerSecurityInfo | null {
+    return this.securityInfo ? { ...this.securityInfo, tokenKeys: this.securityInfo.tokenKeys.map((k) => ({ ...k })) } : null;
   }
 
   /**
@@ -165,8 +219,8 @@ export abstract class BrokerClient<Events extends BrokerClientEvents> extends Em
     return this.rpc.request<R>(method, params, { timeoutMs: timeoutMs ?? this.requestTimeoutMs });
   }
 
-  protected createSession(info: SessionInfo): Session {
-    const session = new Session(info, this.role, this.sessionTransport, this.iceServers);
+  protected createSession(info: SessionInfo, security?: SessionSecurity): Session {
+    const session = new Session({ sessionId: info.sessionId, robotId: info.robotId, controlId: info.controlId }, this.role, this.sessionTransport, this.iceServers, security);
     this.sessions.set(session.id, session);
     return session;
   }
@@ -203,6 +257,10 @@ export abstract class BrokerClient<Events extends BrokerClientEvents> extends Em
       this.shutdown(1000, 'No WebSocket', new Error('No WebSocket implementation: pass options.WebSocket'));
       return;
     }
+    if (this.security?.requireTls && !/^wss:\/\//i.test(this.brokerUrl)) {
+      this.shutdown(1000, 'TLS required', new RoboServerError(ErrorCode.BadRequest, `Security requires a wss:// broker URL, not ${this.brokerUrl}`));
+      return;
+    }
     this.setState(this.everRegistered ? 'reconnecting' : 'connecting');
 
     let socket: WebSocket;
@@ -233,10 +291,31 @@ export abstract class BrokerClient<Events extends BrokerClientEvents> extends Em
     socket.addEventListener('error', () => {});
   }
 
+  /** With security: get the broker's challenge and answer it. Throws if the broker has no security. */
+  private async authenticate(rpc: RpcConnection): Promise<{ credential: Credential }> {
+    let hello: AuthHelloResult;
+    try {
+      hello = await rpc.request<AuthHelloResult>('auth.hello', {});
+    } catch (err) {
+      if (err instanceof RoboServerError && err.code === ErrorCode.UnknownMethod) hello = { security: false };
+      else throw err;
+    }
+    if (!hello.security) {
+      // Downgrade protection: never fall back to an unauthenticated broker.
+      throw new RoboServerError(ErrorCode.AuthRequired, 'This endpoint requires security, but the broker has none enabled');
+    }
+    return { credential: await this.security!.credentials.getCredential(hello.challenge) };
+  }
+
   private async register(socket: WebSocket, rpc: RpcConnection): Promise<void> {
     let result: RegisterResult;
     try {
-      result = await rpc.request<RegisterResult>('register', this.registrationParams());
+      const params = this.registrationParams();
+      if (this.security) params.credential = (await this.authenticate(rpc)).credential;
+      result = await rpc.request<RegisterResult>('register', params);
+      if (this.security && !result.security) {
+        throw new RoboServerError(ErrorCode.AuthRequired, 'The broker registered this endpoint without security');
+      }
     } catch (err) {
       if (this.socket !== socket) return;
       const error = err instanceof Error ? err : new Error(String(err));
@@ -255,10 +334,38 @@ export abstract class BrokerClient<Events extends BrokerClientEvents> extends Em
     this.attempts = 0;
     this.endpointValue = result.endpoint;
     this.brokerIceServers = sanitizeIceServers(result.iceServers);
+    this.securityInfo = result.security ? { ...result.security } : null;
+    this.scheduleRefresh();
     this.reconcileSessions(result.sessions);
     this.setState('registered');
     this.emitBase('registered', { endpoint: result.endpoint, resumed });
     for (const waiter of this.startWaiters.splice(0)) waiter.resolve(result.endpoint);
+  }
+
+  /** Renew the credential shortly before it expires, so the broker doesn't disconnect us. */
+  private scheduleRefresh(): void {
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = undefined;
+    const expiresAt = this.securityInfo?.principal.expiresAt;
+    if (!this.security || expiresAt === undefined) return;
+    const delay = Math.min(Math.max(5_000, expiresAt - Date.now() - REFRESH_MARGIN_MS), 2_000_000_000);
+    this.refreshTimer = setTimeout(() => void this.refreshCredential(), delay);
+  }
+
+  private async refreshCredential(): Promise<void> {
+    const rpc = this.rpc;
+    if (!rpc || this.stateValue !== 'registered' || !this.securityInfo) return;
+    try {
+      const { credential } = await this.authenticate(rpc);
+      const result = await rpc.request<AuthRefreshResult>('auth.refresh', { credential });
+      if (this.rpc !== rpc || !this.securityInfo) return;
+      this.securityInfo = { ...this.securityInfo, principal: result.principal };
+      this.scheduleRefresh();
+    } catch (err) {
+      // If it keeps failing, the broker disconnects at expiry and reconnecting authenticates afresh.
+      this.emitBase('error', { error: err instanceof Error ? err : new Error(String(err)) });
+      if (this.rpc === rpc) this.refreshTimer = setTimeout(() => void this.refreshCredential(), 15_000);
+    }
   }
 
   /** After (re)registering, drop sessions the broker no longer has and close ones only the broker has. */
@@ -287,7 +394,28 @@ export abstract class BrokerClient<Events extends BrokerClientEvents> extends Em
       this.sessions.get(e?.sessionId)?.end(e.reason, e.by);
       return;
     }
+    if (event === 'session.token') {
+      const e = data as SessionTokenEvent;
+      const session = e && typeof e.token === 'string' ? this.sessions.get(e.sessionId) : undefined;
+      if (session) void this.handleSessionToken(session, e);
+      return;
+    }
     this.handleEvent(event, data);
+  }
+
+  /**
+   * A renewed session token. The controller takes the broker's word (it doesn't enforce anything);
+   * the robot overrides this to verify the token first.
+   */
+  protected handleSessionToken(session: Session, event: SessionTokenEvent): void | Promise<void> {
+    session.updateAuthorization({ grants: Array.isArray(event.grants) ? event.grants : [], expiresAt: event.expiresAt, token: event.token });
+  }
+
+  /** Verifies session tokens with the broker's keys from the latest registration. */
+  protected tokenVerifier(): SessionTokenVerifier | null {
+    const info = this.securityInfo;
+    if (!info) return null;
+    return new SessionTokenVerifier({ keys: () => (this.securityInfo?.tokenKeys ?? []) as unknown as PublicJwk[], issuer: info.brokerId });
   }
 
   private handleClose(socket: WebSocket, rpc: RpcConnection, code: number, reason: string): void {
@@ -295,6 +423,14 @@ export abstract class BrokerClient<Events extends BrokerClientEvents> extends Em
     rpc.close(`Broker connection closed (${code})`);
     this.socket = null;
     this.rpc = null;
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = undefined;
+
+    if (code === CloseCode.TlsRequired) {
+      this.emitBase('disconnected', { code, reason, willReconnect: false });
+      this.shutdown(code, reason, new RoboServerError(ErrorCode.BadRequest, 'The broker requires TLS: use a wss:// URL'));
+      return;
+    }
 
     if (code === CloseCode.Replaced) {
       // Another client registered with our ID. Reconnecting would make the two fight.
@@ -323,6 +459,8 @@ export abstract class BrokerClient<Events extends BrokerClientEvents> extends Em
   private shutdown(code: number, reason: string, error: Error): void {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = undefined;
     const socket = this.socket;
     this.socket = null;
     this.rpc?.close(reason);

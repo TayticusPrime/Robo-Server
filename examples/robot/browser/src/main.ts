@@ -7,7 +7,8 @@
  * ?relay sends all media through the TURN server (to test it).
  */
 import { PeerLink, RobotNode, type Session } from '@roboserver/client';
-import { parseConfig, resolveRobotConfig, type RoboServerConfig } from '@roboserver/config';
+import { parseConfig, resolveRobotConfig, resolveSecurityConfig, type RoboServerConfig } from '@roboserver/config';
+import { endpointSecurityFromConfig } from '@roboserver/security/utilities';
 import { Terminal } from './terminal';
 import './style.css';
 
@@ -103,6 +104,9 @@ async function start(): Promise<void> {
       id: robotIdInput.value.trim(),
       name: robotNameInput.value.trim() || undefined,
     });
+    // With security.insecureDev, the robot claims its ID as identity (no CA): development only.
+    const security = endpointSecurityFromConfig(resolveSecurityConfig(fileConfig), { id: settings.id, kind: 'device', ...(settings.name ? { name: settings.name } : {}) });
+    if (security) settings = { ...settings, security };
   } catch (err) {
     terminal.system((err as Error).message, 'error');
     await stop();
@@ -115,6 +119,10 @@ async function start(): Promise<void> {
     acceptSession: (request) => {
       pendingNames.set(request.sessionId, request.control.name);
       terminal.system(`Controller "${request.control.name}" asked to connect: accepted`);
+      if (request.principal) {
+        const rights = (request.grants ?? []).map((g) => `${g.permission} ${g.resource}`).join(', ');
+        terminal.system(`  identity ${request.principal.id}${request.principal.org ? ` (org ${request.principal.org})` : ''}; rights: ${rights || 'none'}`);
+      }
       return true;
     },
   });
@@ -125,6 +133,8 @@ async function start(): Promise<void> {
   robot.on('registered', ({ endpoint, resumed }) => {
     terminal.system(`${resumed ? 'Re-registered' : 'Registered'} with the broker as "${endpoint.id}"`);
     if (robot) terminal.system(`ICE servers: ${describeIceServers(robot.iceServers)}${relayOnly ? ' (relay only)' : ''}`);
+    const auth = robot?.brokerSecurity;
+    if (auth) terminal.system(`Authenticated as "${auth.principal.id}" by broker "${auth.brokerId}"`);
   });
   robot.on('error', ({ error }) => terminal.system(error.message, 'error'));
   robot.on('session', attachSession);
@@ -175,7 +185,10 @@ function attachSession(session: Session): void {
       terminal.sent(autoSend, `"${name}"`);
     }
   });
-  link.on('message', (data) => terminal.received(`"${name}"`, data));
+  link.on('message', ({ data, topic }) => terminal.received(`"${name}"`, data, topic));
+  link.on('denied', ({ permission, resource, direction }) => {
+    terminal.system(`"${name}": ${direction === 'in' ? 'dropped' : 'held back'}: no ${permission} on ${resource}`, 'error');
+  });
   link.on('closed', ({ reason }) => {
     controllers.delete(session.id);
     renderControllers();
@@ -215,8 +228,10 @@ function sendMessage(text: string): void {
     terminal.system('No controller is connected; message not sent', 'error');
     return;
   }
-  for (const { link } of open) link.send({ type: 'message', text });
-  terminal.sent(text, open.map((c) => `"${c.name}"`).join(', '));
+  // With security, controllers that may not read the topic don't get it.
+  const sentTo = open.filter(({ link }) => link.send({ type: 'message', text }));
+  if (sentTo.length > 0) terminal.sent(text, sentTo.map((c) => `"${c.name}"`).join(', '));
+  if (sentTo.length < open.length) terminal.system('Not sent to controllers without data.read on this topic', 'error');
 }
 
 // ---------------------------------------------------------------------------

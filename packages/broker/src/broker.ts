@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { TLSSocket } from 'node:tls';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import {
   CloseCode,
@@ -14,20 +16,31 @@ import {
   RpcConnection,
   SessionCloseReason,
   randomId,
+  type AuthChallenge,
+  type AuthHelloResult,
+  type AuthRefreshResult,
   type ConnectResult,
+  type Grant,
   type EndpointInfo,
   type IceServer,
   type ListRobotsResult,
   type PresenceChange,
   type PresenceEvent,
+  type PrincipalInfo,
   type RegisterResult,
+  type RobotSessionsResult,
   type Role,
   type SessionClosedEvent,
   type SessionInfo,
   type SessionRequestParams,
+  type SessionRequestResult,
   type SessionSignalEvent,
+  type SessionTokenEvent,
 } from '@roboserver/protocol';
-import { parseCloseSession, parseConnect, parseRegister, parseSignal } from './validate.js';
+import { coveredGrants, Permission, Resource, type Principal } from '@roboserver/security';
+import { AccessControl } from './access.js';
+import { CHALLENGE_TTL_MS, resolveBrokerSecurity, type BrokerSecurity, type BrokerSecurityOptions } from './security.js';
+import { parseAuthRefresh, parseCloseSession, parseConnect, parseRegister, parseRobotSessions, parseSignal } from './validate.js';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 export type BrokerLogger = (level: LogLevel, message: string, data?: Record<string, unknown>) => void;
@@ -54,10 +67,18 @@ export interface BrokerOptions {
    * function called on each registration, e.g. to issue per-endpoint TURN credentials. Default: none.
    */
   iceServers?: IceServer[] | IceServerProvider;
+  /**
+   * Authentication, access control and session tokens. Omit for no security (anyone may register
+   * and connect). See `devBrokerSecurity()` and `brokerSecurityFromConfig()`.
+   */
+  security?: BrokerSecurityOptions;
 }
 
-/** Returns the STUN/TURN servers for an endpoint that just registered. */
-export type IceServerProvider = (endpoint: EndpointInfo) => IceServer[];
+/**
+ * Returns the STUN/TURN servers for an endpoint that just registered. With security enabled,
+ * `principal` is its authenticated identity, e.g. to issue per-identity TURN credentials.
+ */
+export type IceServerProvider = (endpoint: EndpointInfo, principal?: Principal) => IceServer[];
 
 const LEVEL_RANK: Record<LogLevel | 'silent', number> = { debug: 0, info: 1, warn: 2, error: 3, silent: 4 };
 
@@ -80,18 +101,39 @@ interface Connection {
   readonly remote: string;
   endpointId: string | undefined;
   alive: boolean;
+  /** Security: the open challenge from auth.hello. */
+  challenge?: { value: AuthChallenge; expiresAt: number };
+  /** Security: closes the connection if it doesn't register in time. */
+  registerTimer?: ReturnType<typeof setTimeout>;
+  /** Security: closes the connection when its credential expires. */
+  expiryTimer?: ReturnType<typeof setTimeout>;
 }
 
 interface EndpointRecord {
   info: EndpointInfo;
   conn: Connection | null;
   graceTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Security: who registered this ID. Only the same principal may take it over. */
+  principal?: Principal;
+  /** Security: presence events to this control-node, in order (each waits for an access check). */
+  presenceChain?: Promise<void>;
 }
 
 interface SessionRecord {
   info: SessionInfo;
   state: 'pending' | 'active';
+  /** Security: the rights granted for this session. Renewals can only narrow them. */
+  grants?: Grant[];
+  /** Security: the current session token. */
+  token?: { token: string; expiresAt: number };
+  /** Security: renews the token before it expires, re-checking access. */
+  renewTimer?: ReturnType<typeof setTimeout>;
 }
+
+/** Renew session tokens when this fraction of their lifetime has passed. */
+const RENEW_AT = 0.75;
+/** After a failed renewal (e.g. the IAM is unreachable), try again this soon. */
+const RENEW_RETRY_MS = 15_000;
 
 const consoleLogger: BrokerLogger = (level, message, data) => {
   const line = `[broker] ${level.toUpperCase()} ${message}`;
@@ -103,7 +145,10 @@ const consoleLogger: BrokerLogger = (level, message, data) => {
 
 /** Start a broker listening for WebSocket connections. */
 export async function startBroker(options: BrokerOptions = {}): Promise<Broker> {
-  const core = new BrokerCore(options);
+  const security = options.security
+    ? await resolveBrokerSecurity(options.security, (message) => (options.log === false ? undefined : (options.log ?? consoleLogger)('warn', message)))
+    : undefined;
+  const core = new BrokerCore(options, security);
   await core.listen(options.port ?? DEFAULT_BROKER_PORT, options.host);
   return core;
 }
@@ -113,6 +158,8 @@ class BrokerCore implements Broker {
   private readonly graceMs: number;
   private readonly sessionRequestTimeoutMs: number;
   private readonly iceServers: IceServer[] | IceServerProvider | undefined;
+  private readonly security: BrokerSecurity | undefined;
+  private readonly access: AccessControl | undefined;
   private readonly log: BrokerLogger;
 
   private readonly server: http.Server;
@@ -121,10 +168,15 @@ class BrokerCore implements Broker {
   private readonly endpoints = new Map<string, EndpointRecord>();
   private readonly sessions = new Map<string, SessionRecord>();
   private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  private reauthorizeTimer: ReturnType<typeof setTimeout> | undefined;
   private boundPort = 0;
   private boundHost = 'localhost';
 
-  constructor(options: BrokerOptions) {
+  constructor(options: BrokerOptions, security: BrokerSecurity | undefined) {
+    this.security = security;
+    this.access = security ? new AccessControl(security.authorizer) : undefined;
+    // Policy changed: re-check every session now, so revocations take effect without waiting.
+    security?.authorizer.onPolicyChange?.(() => this.scheduleReauthorizeAll());
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
     this.sessionRequestTimeoutMs = options.sessionRequestTimeoutMs ?? DEFAULT_SESSION_REQUEST_TIMEOUT_MS;
@@ -172,6 +224,14 @@ class BrokerCore implements Broker {
         this.boundHost = host && host !== '0.0.0.0' && host !== '::' ? host : 'localhost';
         this.heartbeatTimer = setInterval(() => this.heartbeat(), this.heartbeatIntervalMs);
         this.log('info', `listening on ${this.url}`);
+        if (this.security) {
+          this.log('info', 'security enabled', {
+            brokerId: this.security.brokerId,
+            credentialTypes: [...this.security.identity.credentialTypes],
+            requireTls: this.security.requireTls,
+            insecureDev: this.security.insecureDev,
+          });
+        }
         if (Array.isArray(this.iceServers)) {
           // URLs only: credentials stay out of the log.
           const urls = this.iceServers.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
@@ -197,6 +257,8 @@ class BrokerCore implements Broker {
 
   async close(): Promise<void> {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    clearTimeout(this.reauthorizeTimer);
+    for (const session of this.sessions.values()) clearTimeout(session.renewTimer);
     for (const rec of this.endpoints.values()) if (rec.graceTimer) clearTimeout(rec.graceTimer);
     for (const conn of this.connections) {
       conn.rpc.close('Broker shutting down');
@@ -222,7 +284,11 @@ class BrokerCore implements Broker {
     if (path === '/health') {
       return send(200, { status: 'ok', endpoints: this.endpoints.size, sessions: this.listSessions().length });
     }
-    if (path === '/robots') return send(200, { robots: this.listRobots() } satisfies ListRobotsResult);
+    if (path === '/robots') {
+      // Unauthenticated: with security on, who may see which robot is decided per identity.
+      if (this.security) return send(403, { error: 'not available when security is enabled' });
+      return send(200, { robots: this.listRobots() } satisfies ListRobotsResult);
+    }
     send(404, { error: 'not found' });
   }
 
@@ -247,6 +313,21 @@ class BrokerCore implements Broker {
     };
     this.connections.add(conn);
     this.log('debug', 'socket opened', { remote });
+
+    if (this.security) {
+      const encrypted = (req.socket as TLSSocket).encrypted === true;
+      const proxiedTls = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0]?.trim() === 'https';
+      if (this.security.requireTls && !encrypted && !proxiedTls) {
+        this.log('warn', 'refused connection without TLS', { remote });
+        socket.close(CloseCode.TlsRequired, 'TLS (wss://) required');
+        return;
+      }
+      conn.registerTimer = setTimeout(() => {
+        if (conn.endpointId) return;
+        this.log('info', 'connection did not register in time', { remote });
+        socket.close(CloseCode.AuthTimeout, 'Did not register in time');
+      }, this.security.registerTimeoutMs);
+    }
 
     socket.on('pong', () => {
       conn.alive = true;
@@ -276,6 +357,8 @@ class BrokerCore implements Broker {
 
   private handleSocketClosed(conn: Connection, code: number): void {
     this.connections.delete(conn);
+    clearTimeout(conn.registerTimer);
+    clearTimeout(conn.expiryTimer);
     conn.rpc.close('Socket closed');
     const id = conn.endpointId;
     if (!id) return;
@@ -313,12 +396,18 @@ class BrokerCore implements Broker {
   // -------------------------------------------------------------------------
 
   private dispatch(conn: Connection, method: string, params: unknown): unknown | Promise<unknown> {
+    if (method === 'auth.hello') return this.hello(conn);
     if (method === 'register') return this.register(conn, params);
     const caller = this.requireRegistered(conn);
     switch (method) {
+      case 'auth.refresh':
+        return this.refreshAuth(conn, caller, params);
       case 'robots.list':
         this.requireRole(caller, 'control', method);
-        return { robots: this.listRobots() } satisfies ListRobotsResult;
+        return this.listRobotsFor(caller);
+      case 'robot.sessions':
+        this.requireRole(caller, 'control', method);
+        return this.robotSessions(caller, params);
       case 'session.connect':
         this.requireRole(caller, 'control', method);
         return this.connect(caller, params);
@@ -331,14 +420,27 @@ class BrokerCore implements Broker {
     }
   }
 
-  private register(conn: Connection, params: unknown): RegisterResult {
+  private async register(conn: Connection, params: unknown): Promise<RegisterResult> {
     if (conn.endpointId) throw new RoboServerError(ErrorCode.AlreadyRegistered, 'This connection is already registered');
     const p = parseRegister(params);
     const id = p.id ?? randomId('control');
 
+    let principal: Principal | undefined;
+    if (this.security) {
+      principal = await this.authenticate(conn, p.credential, p.role);
+      await this.authorizeRegistration(conn, principal, p.role, id);
+      if (this.connections.has(conn) === false) throw new RoboServerError(ErrorCode.ConnectionClosed, 'Connection closed');
+      if (conn.endpointId) throw new RoboServerError(ErrorCode.AlreadyRegistered, 'This connection is already registered');
+    }
+
     let rec = this.endpoints.get(id);
     if (rec && rec.info.role !== p.role) {
       throw new RoboServerError(ErrorCode.IdConflict, `ID '${id}' is registered with role '${rec.info.role}'`);
+    }
+    if (rec && principal && rec.principal && rec.principal.id !== principal.id) {
+      // Only the identity that holds an ID may take it over, live or within its grace period.
+      this.log('warn', 'refused takeover of an ID held by another identity', { id, holder: rec.principal.id, principal: principal.id });
+      throw new RoboServerError(ErrorCode.IdConflict, `ID '${id}' is held by another identity`);
     }
 
     const info: EndpointInfo = {
@@ -349,6 +451,7 @@ class BrokerCore implements Broker {
       meta: p.meta ?? {},
       status: 'live',
     };
+    if (principal?.org !== undefined) info.org = principal.org;
 
     if (rec) {
       if (rec.graceTimer) clearTimeout(rec.graceTimer);
@@ -367,30 +470,144 @@ class BrokerCore implements Broker {
       rec = { info, conn, graceTimer: undefined };
       this.endpoints.set(id, rec);
     }
+    if (principal) rec.principal = principal;
     conn.endpointId = id;
+    clearTimeout(conn.registerTimer);
+    if (principal) this.scheduleExpiry(conn, principal);
 
     const sessions = [...this.sessions.values()]
       .filter((s) => s.state === 'active' && (s.info.robotId === id || s.info.controlId === id))
       .map((s) => ({ ...s.info }));
 
-    this.log('info', `${p.role} registered`, { id, remote: conn.remote, resumedSessions: sessions.length });
+    this.log('info', `${p.role} registered`, {
+      id,
+      remote: conn.remote,
+      resumedSessions: sessions.length,
+      ...(principal ? { principal: principal.id } : {}),
+    });
     this.broadcastPresence('live', rec);
 
-    return {
+    const result: RegisterResult = {
       endpoint: copyInfo(info),
       sessions,
       heartbeatIntervalMs: this.heartbeatIntervalMs,
       graceMs: this.graceMs,
-      iceServers: this.iceServersFor(info),
+      iceServers: this.iceServersFor(info, principal),
     };
+    if (this.security && principal) {
+      result.security = { principal: principalInfo(principal), brokerId: this.security.brokerId, tokenKeys: await this.security.tokenKeys() };
+      // Resumed sessions: hand over the latest tokens, which may have been renewed meanwhile. Sent
+      // after the register response, once the client knows its sessions again.
+      const resumed = sessions.map((s) => this.sessions.get(s.sessionId)).filter((s): s is SessionRecord => !!s?.token);
+      if (resumed.length > 0) {
+        const target = rec;
+        setImmediate(() => {
+          for (const session of resumed) if (this.sessions.has(session.info.sessionId)) this.notify(target, 'session.token', tokenEvent(session));
+        });
+      }
+    }
+    return result;
   }
 
-  private iceServersFor(info: EndpointInfo): IceServer[] {
+  // -------------------------------------------------------------------------
+  // Security
+  // -------------------------------------------------------------------------
+
+  /** Issue a single-use challenge. Allowed before registration, and again before `auth.refresh`. */
+  private async hello(conn: Connection): Promise<AuthHelloResult> {
+    if (!this.security) return { security: false };
+    const challenge: AuthChallenge = {
+      nonce: randomBytes(32).toString('base64url'),
+      credentialTypes: [...this.security.identity.credentialTypes],
+      brokerId: this.security.brokerId,
+    };
+    conn.challenge = { value: challenge, expiresAt: Date.now() + CHALLENGE_TTL_MS };
+    return { security: true, challenge, tokenKeys: await this.security.tokenKeys(), requireTls: this.security.requireTls };
+  }
+
+  /** Verify a credential against the connection's open challenge. The challenge is used up either way. */
+  private async authenticate(conn: Connection, credential: unknown, role: Role): Promise<Principal> {
+    const security = this.security!;
+    if (typeof credential !== 'object' || credential === null || typeof (credential as { type?: unknown }).type !== 'string') {
+      throw new RoboServerError(ErrorCode.AuthRequired, 'This broker requires authentication: call auth.hello, then register with a credential');
+    }
+    const open = conn.challenge;
+    conn.challenge = undefined;
+    if (!open || open.expiresAt < Date.now()) {
+      throw new RoboServerError(ErrorCode.AuthRequired, 'No valid challenge: call auth.hello right before registering');
+    }
+    let principal: Principal;
+    try {
+      principal = await security.identity.verify(credential as { type: string }, { challenge: open.value, remote: conn.remote, role });
+    } catch (err) {
+      // Details go to the log only; the endpoint learns just that it failed.
+      this.log('warn', 'authentication failed', { remote: conn.remote, type: (credential as { type: string }).type, error: (err as Error).message });
+      throw new RoboServerError(ErrorCode.AuthFailed, 'Authentication failed');
+    }
+    if (principal.expiresAt !== undefined && principal.expiresAt <= Date.now()) {
+      throw new RoboServerError(ErrorCode.AuthFailed, 'Credential has expired');
+    }
+    return principal;
+  }
+
+  /**
+   * May this principal register this ID? Robots must register under their own identity (the ID is
+   * the principal ID, e.g. from the certificate), so no one can pose as another robot. Control-nodes
+   * keep a per-connection ID; their principal is carried alongside. Then the IAM decides.
+   */
+  private async authorizeRegistration(conn: Connection, principal: Principal, role: Role, id: string): Promise<void> {
+    if (role === 'robot' && id !== principal.id) {
+      this.log('warn', 'refused robot ID that differs from its identity', { id, principal: principal.id });
+      throw new RoboServerError(ErrorCode.Forbidden, `A robot must register with its own identity as ID ('${principal.id}')`);
+    }
+    const decision = await this.security!.authorizer.decide({
+      principal,
+      permission: Permission.EndpointRegister,
+      resource: Resource.endpoint(id),
+      context: { time: Date.now(), role, remote: conn.remote },
+    });
+    if (!decision.allow) {
+      this.log('info', 'registration denied', { id, role, principal: principal.id, reason: decision.reason });
+      throw new RoboServerError(ErrorCode.Forbidden, `Not allowed to register as ${role} '${id}'`);
+    }
+  }
+
+  /** Replace the credential of a registered connection before it expires. Must prove the same principal. */
+  private async refreshAuth(conn: Connection, caller: EndpointRecord, params: unknown): Promise<AuthRefreshResult> {
+    if (!this.security) throw new RoboServerError(ErrorCode.UnknownMethod, 'Security is not enabled on this broker');
+    const p = parseAuthRefresh(params);
+    const principal = await this.authenticate(conn, p.credential, caller.info.role);
+    if (caller.principal && principal.id !== caller.principal.id) {
+      this.log('warn', 'refresh with a different identity refused', { id: caller.info.id, holder: caller.principal.id, principal: principal.id });
+      throw new RoboServerError(ErrorCode.AuthFailed, 'Refreshed credential is for a different identity');
+    }
+    caller.principal = principal;
+    this.access?.forget(principal.id); // Attributes may have changed.
+    this.scheduleExpiry(conn, principal);
+    this.log('debug', 'credential refreshed', { id: caller.info.id, principal: principal.id });
+    return { principal: principalInfo(principal) };
+  }
+
+  /** Disconnect when the credential expires, unless refreshed first. */
+  private scheduleExpiry(conn: Connection, principal: Principal): void {
+    clearTimeout(conn.expiryTimer);
+    conn.expiryTimer = undefined;
+    if (principal.expiresAt === undefined) return;
+    // setTimeout can't wait longer than about 24.8 days; re-check then.
+    const delay = Math.min(Math.max(0, principal.expiresAt - Date.now()), 2_000_000_000);
+    conn.expiryTimer = setTimeout(() => {
+      if (principal.expiresAt! > Date.now()) return this.scheduleExpiry(conn, principal);
+      this.log('info', 'credential expired; disconnecting', { id: conn.endpointId, principal: principal.id });
+      conn.socket.close(CloseCode.AuthExpired, 'Credential expired');
+    }, delay);
+  }
+
+  private iceServersFor(info: EndpointInfo, principal?: Principal): IceServer[] {
     const source = this.iceServers;
     if (!source) return [];
     if (Array.isArray(source)) return source.map((s) => ({ ...s }));
     try {
-      return source(copyInfo(info));
+      return source(copyInfo(info), principal);
     } catch (err) {
       // A failing provider should not block registration; the endpoint can still connect directly.
       this.log('error', 'iceServers provider failed; registering without ICE servers', {
@@ -404,20 +621,47 @@ class BrokerCore implements Broker {
   private async connect(control: EndpointRecord, params: unknown): Promise<ConnectResult> {
     const p = parseConnect(params);
     const robot = this.endpoints.get(p.robotId);
-    if (!robot || robot.info.role !== 'robot') {
+    // A robot the caller may not see is reported exactly like one that doesn't exist.
+    if (!robot || robot.info.role !== 'robot' || !(await this.canSee(control, robot))) {
       throw new RoboServerError(ErrorCode.UnknownRobot, `No robot '${p.robotId}' is registered`);
     }
     if (!robot.conn) throw new RoboServerError(ErrorCode.RobotUnavailable, `Robot '${p.robotId}' is disconnected`);
 
+    let grants: Grant[] | undefined;
+    if (this.access && control.principal) {
+      const { allowed, decision } = await this.access.check(control.principal, Permission.RobotConnect, Resource.robot(robot.info.id), robotTarget(robot), {
+        role: 'control',
+        ...(p.requested ? { requested: p.requested } : {}),
+      });
+      if (!allowed) {
+        this.log('info', 'connect denied', { robotId: robot.info.id, controlId: control.info.id, principal: control.principal.id, reason: decision.reason });
+        throw new RoboServerError(ErrorCode.Forbidden, `Not allowed to connect to robot '${p.robotId}'`);
+      }
+      grants = AccessControl.sanitizeGrants(decision.grants);
+      if (!robot.conn) throw new RoboServerError(ErrorCode.RobotUnavailable, `Robot '${p.robotId}' is disconnected`);
+    }
+
     const session: SessionRecord = {
       info: { sessionId: randomId('session'), robotId: robot.info.id, controlId: control.info.id },
       state: 'pending',
+      ...(grants ? { grants } : {}),
     };
     this.sessions.set(session.info.sessionId, session);
 
-    const request: SessionRequestParams = { session: { ...session.info }, control: copyInfo(control.info), meta: p.meta ?? {} };
+    if (grants && control.principal) await this.issueToken(session, control.principal);
+
+    const request: SessionRequestParams = {
+      session: { ...session.info },
+      control: copyInfo(control.info),
+      meta: p.meta ?? {},
+      ...(control.principal ? { principal: principalInfo(control.principal) } : {}),
+      ...(grants ? { grants: grants.map((g) => ({ ...g })) } : {}),
+      ...(session.token ? { token: session.token.token } : {}),
+    };
+    let answer: SessionRequestResult | undefined;
     try {
-      await robot.conn.rpc.request('session.request', request, { timeoutMs: this.sessionRequestTimeoutMs });
+      if (!robot.conn) throw new RoboServerError(ErrorCode.ConnectionClosed, 'Robot disconnected');
+      answer = await robot.conn.rpc.request<SessionRequestResult>('session.request', request, { timeoutMs: this.sessionRequestTimeoutMs });
     } catch (err) {
       this.sessions.delete(session.info.sessionId);
       const e = err instanceof RoboServerError ? err : new RoboServerError(ErrorCode.Internal, String(err));
@@ -434,8 +678,132 @@ class BrokerCore implements Broker {
       throw new RoboServerError(ErrorCode.SessionNotFound, 'Session closed before it was accepted');
     }
     session.state = 'active';
-    this.log('info', 'session opened', { ...session.info });
-    return { ...session.info };
+    if (session.grants && control.principal) {
+      // The robot may narrow the rights in acceptSession, never widen them.
+      const narrowed = Array.isArray(answer?.grants) ? coveredGrants(AccessControl.sanitizeGrants(answer.grants), session.grants) : undefined;
+      if (narrowed && !sameGrants(narrowed, session.grants)) {
+        session.grants = narrowed;
+        await this.issueToken(session, control.principal);
+        this.notify(robot, 'session.token', tokenEvent(session));
+      }
+      this.scheduleRenewal(session);
+    }
+    this.log('info', 'session opened', { ...session.info, ...(session.grants ? { grants: session.grants.length } : {}) });
+    return {
+      ...session.info,
+      ...(session.grants ? { grants: session.grants.map((g) => ({ ...g })) } : {}),
+      ...(session.token ? { token: session.token.token, tokenExpiresAt: session.token.expiresAt } : {}),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // Session tokens
+  // -------------------------------------------------------------------------
+
+  private async issueToken(session: SessionRecord, principal: Principal): Promise<void> {
+    const issued = await this.security!.tokens.issue({
+      sessionId: session.info.sessionId,
+      robotId: session.info.robotId,
+      controlId: session.info.controlId,
+      principal,
+      grants: session.grants ?? [],
+    });
+    session.token = { token: issued.token, expiresAt: issued.expiresAt };
+  }
+
+  private scheduleRenewal(session: SessionRecord, delayMs?: number): void {
+    clearTimeout(session.renewTimer);
+    if (!session.token || !this.sessions.has(session.info.sessionId)) return;
+    const ttlMs = this.security!.sessionTokenTtlSec * 1000;
+    const delay = delayMs ?? Math.max(1_000, session.token.expiresAt - Date.now() - ttlMs * (1 - RENEW_AT));
+    session.renewTimer = setTimeout(() => void this.renewSession(session), delay);
+    session.renewTimer.unref?.();
+  }
+
+  /**
+   * Re-check the session with the IAM and send both parties a fresh token, or end the session if
+   * it is no longer allowed. Rights can only stay the same or narrow.
+   */
+  private async renewSession(session: SessionRecord): Promise<void> {
+    if (!this.sessions.has(session.info.sessionId) || session.state !== 'active' || !this.access) return;
+    const control = this.endpoints.get(session.info.controlId);
+    const robot = this.endpoints.get(session.info.robotId);
+    if (!control?.principal || !robot) return; // Removal ends the session anyway.
+    try {
+      const visible = await this.canSee(control, robot);
+      const { allowed, decision } = visible
+        ? await this.access.check(control.principal, Permission.RobotConnect, Resource.robot(robot.info.id), robotTarget(robot), {
+            role: 'control',
+            requested: session.grants ?? [],
+          })
+        : { allowed: false, decision: { allow: false, reason: 'no longer visible' } };
+      if (!this.sessions.has(session.info.sessionId)) return;
+      if (!allowed) {
+        this.log('info', 'session revoked', { ...session.info, principal: control.principal.id, reason: decision.reason });
+        this.endSession(session, SessionCloseReason.Revoked, 'broker');
+        return;
+      }
+      session.grants = coveredGrants(session.grants ?? [], AccessControl.sanitizeGrants(decision.grants));
+      await this.issueToken(session, control.principal);
+      if (!this.sessions.has(session.info.sessionId)) return;
+      const event = tokenEvent(session);
+      this.notify(robot, 'session.token', event);
+      this.notify(control, 'session.token', event);
+      this.log('debug', 'session token renewed', { ...session.info, grants: session.grants.length });
+      this.scheduleRenewal(session);
+    } catch (err) {
+      this.log('warn', 'session token renewal failed; retrying', { ...session.info, error: (err as Error).message });
+      this.scheduleRenewal(session, RENEW_RETRY_MS);
+    }
+  }
+
+  /** Re-check all sessions soon (debounced), e.g. after a policy change. */
+  private scheduleReauthorizeAll(): void {
+    clearTimeout(this.reauthorizeTimer);
+    this.reauthorizeTimer = setTimeout(() => {
+      for (const session of this.sessions.values()) if (session.token) void this.renewSession(session);
+    }, 100);
+    this.reauthorizeTimer.unref?.();
+  }
+
+  /** Robots the control-node may see: all without security, else those allowed by `robot.discover`. */
+  private async listRobotsFor(caller: EndpointRecord): Promise<ListRobotsResult> {
+    const robots = this.listRobots();
+    if (!this.access || !caller.principal) return { robots };
+    const records = robots.map((r) => this.endpoints.get(r.id)).filter((r): r is EndpointRecord => !!r);
+    const visible = await this.access.filter(caller.principal, Permission.RobotDiscover, records.map(robotTarget), (t) => Resource.robot(t.id), { role: 'control' });
+    return { robots: robots.filter((r) => visible.has(r.id)) };
+  }
+
+  private async canSee(control: EndpointRecord, robot: EndpointRecord): Promise<boolean> {
+    if (!this.access || !control.principal) return true;
+    const { allowed } = await this.access.check(control.principal, Permission.RobotDiscover, Resource.robot(robot.info.id), robotTarget(robot), { role: 'control' });
+    return allowed;
+  }
+
+  /** Who is connected to a robot. With security: needs `session.observe` on it (and seeing it). */
+  private async robotSessions(caller: EndpointRecord, params: unknown): Promise<RobotSessionsResult> {
+    const p = parseRobotSessions(params);
+    const robot = this.endpoints.get(p.robotId);
+    if (!robot || robot.info.role !== 'robot' || !(await this.canSee(caller, robot))) {
+      throw new RoboServerError(ErrorCode.UnknownRobot, `No robot '${p.robotId}' is registered`);
+    }
+    if (this.access && caller.principal) {
+      const { allowed } = await this.access.check(caller.principal, Permission.SessionObserve, Resource.robot(robot.info.id), robotTarget(robot), { role: 'control' });
+      if (!allowed) throw new RoboServerError(ErrorCode.Forbidden, `Not allowed to see who is connected to robot '${p.robotId}'`);
+    }
+    const sessions = [...this.sessions.values()]
+      .filter((s) => s.state === 'active' && s.info.robotId === robot.info.id)
+      .map((s) => {
+        const control = this.endpoints.get(s.info.controlId);
+        return {
+          sessionId: s.info.sessionId,
+          controlId: s.info.controlId,
+          controlName: control?.info.name ?? s.info.controlId,
+          ...(control?.principal ? { principal: principalInfo(control.principal) } : {}),
+        };
+      });
+    return { sessions };
   }
 
   private signal(caller: EndpointRecord, params: unknown): Record<string, never> {
@@ -463,6 +831,7 @@ class BrokerCore implements Broker {
 
   private endSession(session: SessionRecord, reason: string, by: string): void {
     if (!this.sessions.delete(session.info.sessionId)) return;
+    clearTimeout(session.renewTimer);
     const event: SessionClosedEvent = { sessionId: session.info.sessionId, reason, by };
     for (const id of [session.info.robotId, session.info.controlId]) {
       if (id === by) continue;
@@ -475,8 +844,22 @@ class BrokerCore implements Broker {
   private broadcastPresence(change: PresenceChange, rec: EndpointRecord): void {
     if (rec.info.role !== 'robot') return;
     const event: PresenceEvent = { change, endpoint: copyInfo(rec.info) };
+    const target = robotTarget(rec);
     for (const other of this.endpoints.values()) {
-      if (other.info.role === 'control') this.notify(other, 'presence', event);
+      if (other.info.role !== 'control') continue;
+      const access = this.access;
+      const viewer = other.principal;
+      if (!access || !viewer) {
+        this.notify(other, 'presence', event);
+        continue;
+      }
+      // Only to control-nodes that may see the robot; chained so events keep their order.
+      other.presenceChain = (other.presenceChain ?? Promise.resolve())
+        .then(async () => {
+          const { allowed } = await access.check(viewer, Permission.RobotDiscover, Resource.robot(target.id), target, { role: 'control' });
+          if (allowed) this.notify(other, 'presence', event);
+        })
+        .catch((err: Error) => this.log('error', 'presence access check failed', { error: err.message }));
     }
   }
 
@@ -506,6 +889,18 @@ class BrokerCore implements Broker {
   }
 }
 
+function robotTarget(rec: EndpointRecord): { id: string; principal?: Principal } {
+  return rec.principal ? { id: rec.info.id, principal: rec.principal } : { id: rec.info.id };
+}
+
+function principalInfo(p: Principal): PrincipalInfo {
+  const info: PrincipalInfo = { id: p.id, kind: p.kind };
+  if (p.org !== undefined) info.org = p.org;
+  if (p.name !== undefined) info.name = p.name;
+  if (p.expiresAt !== undefined) info.expiresAt = p.expiresAt;
+  return info;
+}
+
 function peerOf(session: SessionRecord, id: string): string {
   return session.info.robotId === id ? session.info.controlId : session.info.robotId;
 }
@@ -519,4 +914,17 @@ function rawToString(data: RawData): string {
   if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
   if (data instanceof ArrayBuffer) return Buffer.from(data).toString('utf8');
   return data.toString('utf8');
+}
+
+function tokenEvent(session: SessionRecord): SessionTokenEvent {
+  return {
+    sessionId: session.info.sessionId,
+    token: session.token!.token,
+    expiresAt: session.token!.expiresAt,
+    grants: (session.grants ?? []).map((g) => ({ ...g })),
+  };
+}
+
+function sameGrants(a: readonly Grant[], b: readonly Grant[]): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }

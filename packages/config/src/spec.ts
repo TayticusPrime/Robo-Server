@@ -1,5 +1,6 @@
 import {
   DEFAULT_BROKER_PORT,
+  DEFAULT_CLOCK_SKEW_SEC,
   DEFAULT_CONNECT_TIMEOUT_MS,
   DEFAULT_GRACE_MS,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -8,6 +9,7 @@ import {
   DEFAULT_RECONNECT_MAX_DELAY_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_SESSION_REQUEST_TIMEOUT_MS,
+  DEFAULT_SESSION_TOKEN_TTL_SEC,
   ENDPOINT_ID_PATTERN,
 } from '@roboserver/protocol';
 import type { ConfigSection } from './types.js';
@@ -101,6 +103,51 @@ const name: FieldSpec = { kind: 'string', description: 'Display name. Defaults t
 const meta: FieldSpec = { kind: 'freeObject', description: 'Free-form application data sent with registration.' };
 
 export const SECTION_SPECS: Record<ConfigSection, ObjectSpec> = {
+  security: {
+    kind: 'object',
+    description:
+      'Authentication, access control and session tokens (@roboserver/security). Applies to whichever role reads this file. Off by default: everything behaves as without security.',
+    fields: {
+      enabled: {
+        kind: 'boolean',
+        description:
+          'Turn security on. Broker: authenticate endpoints, check access, issue session tokens. Endpoint: require a broker that does so, and enforce session tokens.',
+        default: false,
+      },
+      insecureDev: {
+        kind: 'boolean',
+        description:
+          'Development only: identities are taken on trust (no CA) and everything is allowed (no IAM) unless rulesFile is set, while session tokens are still signed and enforced. Logs a warning. Never use in production.',
+        default: false,
+      },
+      requireTls: {
+        kind: 'boolean',
+        description: 'Refuse ws:// broker connections; require wss://.',
+        default: false,
+      },
+      rulesFile: {
+        kind: 'string',
+        description:
+          'Broker: a JSON rule file for the built-in rule authorizer (RuleAuthorizer in @roboserver/security/utilities), relative to this config file. Replaces allow-all under insecureDev.',
+        minLength: 1,
+        maxLength: 1024,
+      },
+      sessionTokenTtlSec: {
+        kind: 'integer',
+        description: 'Broker: lifetime of session tokens in seconds. They are renewed while the session is allowed, so sessions can last longer.',
+        default: DEFAULT_SESSION_TOKEN_TTL_SEC,
+        minimum: 60,
+        maximum: 86400,
+      },
+      clockSkewSec: {
+        kind: 'integer',
+        description: 'Tolerance for clock differences when checking token times, in seconds.',
+        default: DEFAULT_CLOCK_SKEW_SEC,
+        minimum: 0,
+        maximum: 600,
+      },
+    },
+  },
   broker: {
     kind: 'object',
     description: 'Broker-server settings.',

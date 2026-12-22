@@ -9,8 +9,9 @@
  * After a refresh, the page reconnects to the broker and robot it was connected to, and keeps its
  * message log. Both are stored per browser tab (sessionStorage); the controller ID is new each time.
  */
-import { ControlNode, PeerLink, type EndpointInfo } from '@roboserver/client';
-import { parseConfig, resolveControlConfig, type RoboServerConfig } from '@roboserver/config';
+import { ControlNode, DEFAULT_TOPIC, PeerLink, type EndpointInfo } from '@roboserver/client';
+import { parseConfig, resolveControlConfig, resolveSecurityConfig, type RoboServerConfig } from '@roboserver/config';
+import { endpointSecurityFromConfig } from '@roboserver/security/utilities';
 import { Terminal } from './terminal';
 import './style.css';
 
@@ -107,6 +108,10 @@ async function connectBroker(): Promise<void> {
       brokerUrl: brokerUrlInput.value.trim(),
       name: nameInput.value.trim() || undefined,
     });
+    // With security.insecureDev, the person is identified by the name field (no CA): development only.
+    const person = settings.name ?? 'controller';
+    const security = endpointSecurityFromConfig(resolveSecurityConfig(fileConfig), { id: `user:${person}`, kind: 'user', name: person });
+    if (security) settings = { ...settings, security };
   } catch (err) {
     terminal.system((err as Error).message, 'error');
     return;
@@ -123,6 +128,8 @@ async function connectBroker(): Promise<void> {
   control.on('registered', ({ resumed }) => {
     terminal.system(resumed ? 'Reconnected to the broker' : 'Connected to the broker');
     if (control) terminal.system(`ICE servers: ${describeIceServers(control.iceServers)}${relayOnly ? ' (relay only)' : ''}`);
+    const auth = control?.brokerSecurity;
+    if (auth) terminal.system(`Authenticated as "${auth.principal.id}" by broker "${auth.brokerId}"`);
     void refreshRobots();
   });
   control.on('error', ({ error }) => terminal.system(error.message, 'error'));
@@ -237,6 +244,13 @@ async function connectRobot(robot: EndpointInfo): Promise<void> {
     terminal.system(`Robot "${robot.name}" refused or did not answer: ${(err as Error).message}`, 'error');
     return;
   }
+  if (session.grants) {
+    const rights = session.grants.map((g) => `${g.permission} ${g.resource}`).join(', ');
+    terminal.system(`Granted: ${rights || 'nothing'}`);
+    session.on('authorization', ({ grants }) => {
+      terminal.system(`Session token renewed; granted: ${grants.map((g) => `${g.permission} ${g.resource}`).join(', ') || 'nothing'}`);
+    });
+  }
 
   const current = PeerLink.open(session, {
     receive: { audio: true, video: true },
@@ -262,7 +276,7 @@ async function connectRobot(robot: EndpointInfo): Promise<void> {
       autoSendText = null;
     }
   });
-  current.on('message', (data) => terminal.received(`"${robot.name}"`, data));
+  current.on('message', ({ data, topic }) => terminal.received(`"${robot.name}"`, data, topic));
   current.on('closed', ({ reason }) => {
     if (link !== current) return;
     link = null;
@@ -382,6 +396,10 @@ function sendMessage(text: string): void {
   }
   link.send({ type: 'message', text });
   terminal.sent(text, `"${linkedRobot.name}"`);
+  // The robot enforces; this is only a hint that it will drop the message.
+  if (!link.session.allows('data.write', `robot:${linkedRobot.id}/data:${DEFAULT_TOPIC}`)) {
+    terminal.system('This session has no data.write on the default topic: the robot will drop it', 'error');
+  }
 }
 
 // ---------------------------------------------------------------------------

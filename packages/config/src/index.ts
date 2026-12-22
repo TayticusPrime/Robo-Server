@@ -5,7 +5,9 @@ export {
   resolveBrokerConfig,
   resolveControlConfig,
   resolveRobotConfig,
+  resolveSecurityConfig,
   type ResolvedControlConfig,
+  type ResolvedSecurityConfig,
   type ResolvedRobotConfig,
 } from './resolve.js';
 export { buildConfigJsonSchema } from './schema.js';

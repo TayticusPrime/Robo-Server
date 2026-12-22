@@ -4,10 +4,15 @@ import {
   ErrorCode,
   RoboServerError,
   RpcConnection,
+  DEFAULT_TOPIC,
+  topicForSending,
+  type DataMessage,
   type RequestHandler,
   type RequestOptions,
+  type SendOptions,
 } from '@roboserver/protocol';
 import { Emitter } from './emitter.js';
+import { SessionGuard, type AccessDenied, type MediaKind } from './guard.js';
 import type { Session } from './session.js';
 
 /** WebRTC signals carried inside `session.signal`. Other signal payloads are left to the application. */
@@ -52,7 +57,13 @@ export interface PeerLinkEvents {
   /** A media track arrived from the other side. It is also added to `remoteStream`. */
   track: { track: MediaStreamTrack };
   /** A message sent with `send()` by the other side. */
-  message: unknown;
+  message: DataMessage;
+  /**
+   * Robot side, security enabled: the controller tried something the session doesn't allow (a
+   * message or request on a topic without `data.write`, media without `video.send`/`audio.send`),
+   * or a local track isn't sent for lack of `video.receive`/`audio.receive`. It was dropped.
+   */
+  denied: AccessDenied & { direction: 'in' | 'out' };
   closed: { reason: string };
 }
 
@@ -89,11 +100,17 @@ export class PeerLink extends Emitter<PeerLinkEvents> {
   readonly remoteStream: MediaStream;
   /** Resolves when the data channel opens; rejects on timeout, failure, or close. */
   readonly ready: Promise<void>;
+  /** Robot side, security enabled: enforces the session's rights. Allows everything otherwise. */
+  readonly guard: SessionGuard;
 
   private readonly isOfferer: boolean;
   private readonly channel: RTCDataChannel;
   private readonly rpc: RpcConnection;
   private readonly pendingLocalTracks: MediaStreamTrack[] = [];
+  /** Robot side: the track to send per kind, and the sender it goes on once negotiated. */
+  private readonly localTracks = new Map<MediaKind, MediaStreamTrack>();
+  private readonly senders = new Map<MediaKind, RTCRtpSender>();
+  private readonly reportedMedia = new Set<MediaKind>();
   private readonly pendingCandidates: RTCIceCandidateInit[] = [];
   private requestHandler: RequestHandler | undefined;
   private signalQueue: Promise<void> = Promise.resolve();
@@ -114,6 +131,7 @@ export class PeerLink extends Emitter<PeerLinkEvents> {
     super();
     this.session = session;
     this.isOfferer = session.localRole === 'control';
+    this.guard = new SessionGuard(session);
 
     this.ready = new Promise<void>((resolve, reject) => {
       this.readyResolve = resolve;
@@ -137,10 +155,20 @@ export class PeerLink extends Emitter<PeerLinkEvents> {
     this.channel = pc.createDataChannel(DATA_CHANNEL_LABEL, { negotiated: true, id: DATA_CHANNEL_ID });
     this.rpc = new RpcConnection({
       send: (text) => this.channel.send(text),
-      onEvent: (event, data) => {
-        if (event === 'message') this.emit('message', data);
+      onEvent: (event, data, topic) => {
+        // "sys/" topics are the library's own; none are handled yet, and apps never see them.
+        if (event !== 'message' || topic?.startsWith('sys/')) return;
+        const t = topic ?? DEFAULT_TOPIC;
+        const denied = this.guard.incomingMessage(t);
+        if (denied) this.emit('denied', { ...denied, direction: 'in' });
+        else this.emit('message', { data, topic: t });
       },
       onRequest: (method, params) => {
+        const denied = this.guard.incomingRequest(method);
+        if (denied) {
+          this.emit('denied', { ...denied, direction: 'in' });
+          throw new RoboServerError(ErrorCode.Forbidden, `Not allowed: ${denied.permission} on ${denied.resource}`);
+        }
         if (!this.requestHandler) throw new RoboServerError(ErrorCode.UnknownMethod, `Unknown method '${method}'`);
         return this.requestHandler(method, params);
       },
@@ -160,6 +188,11 @@ export class PeerLink extends Emitter<PeerLinkEvents> {
       if (ev.candidate) this.sendSignal({ type: 'webrtc.candidate', candidate: candidateInit(ev.candidate) });
     };
     pc.ontrack = (ev) => {
+      const denied = this.guard.incomingMedia(ev.track.kind as MediaKind);
+      if (denied) {
+        this.emit('denied', { ...denied, direction: 'in' });
+        return;
+      }
       this.remoteStream.addTrack(ev.track);
       this.emit('track', { track: ev.track });
     };
@@ -179,9 +212,11 @@ export class PeerLink extends Emitter<PeerLinkEvents> {
     } else {
       // The answerer attaches its tracks once it sees which media the offer asks for.
       this.pendingLocalTracks.push(...tracks);
+      for (const track of tracks) this.localTracks.set(track.kind as MediaKind, track);
     }
 
     this.unsubscribe.push(
+      session.on('authorization', () => this.applyMediaRights()),
       session.on('signal', (data) => this.enqueueSignal(data)),
       session.on('closed', ({ reason }) => void this.shutdown(reason, false)),
     );
@@ -201,10 +236,34 @@ export class PeerLink extends Emitter<PeerLinkEvents> {
     return this.channel.readyState === 'open';
   }
 
-  /** Send any JSON value to the other side, which receives it as a `message` event. */
-  send(data: unknown): void {
+  /**
+   * Send any JSON value to the other side, which receives it as a `message` event with the same
+   * topic. Topics are free-form ("drive/cmd", "telemetry/battery"); omit for the default topic.
+   *
+   * Robot side, security enabled: returns false without sending when the controller may not read
+   * the topic (`data.read`), so a robot can publish to every session and each gets what it may.
+   */
+  send(data: unknown, options: SendOptions = {}): boolean {
+    const topic = topicForSending(options.topic);
     if (!this.isOpen) throw new RoboServerError(ErrorCode.ConnectionClosed, 'Data channel is not open');
-    this.rpc.notify('message', data);
+    if (this.guard.outgoingMessage(topic ?? DEFAULT_TOPIC)) return false;
+    this.rpc.notify('message', data, topic);
+    return true;
+  }
+
+  /**
+   * Robot side: send `track` instead of the current track of its kind, e.g. to switch resolution.
+   * Respects the session's rights: a track the controller may not receive is kept back, and sent
+   * if a renewed token grants it.
+   */
+  async replaceLocalTrack(track: MediaStreamTrack): Promise<void> {
+    const kind = track.kind as MediaKind;
+    const previous = this.localTracks.get(kind);
+    this.localTracks.set(kind, track);
+    const pending = previous ? this.pendingLocalTracks.indexOf(previous) : -1;
+    if (pending >= 0) this.pendingLocalTracks[pending] = track;
+    const sender = this.senders.get(kind);
+    if (sender && !this.guard.outgoingMedia(kind)) await sender.replaceTrack(track);
   }
 
   /** Ask the other side and wait for its answer, with a timeout. */
@@ -289,8 +348,25 @@ export class PeerLink extends Emitter<PeerLinkEvents> {
         continue;
       }
       free.splice(free.indexOf(transceiver), 1);
-      void transceiver.sender.replaceTrack(track);
+      this.senders.set(track.kind as MediaKind, transceiver.sender);
       transceiver.direction = 'sendrecv'; // The answer narrows this to what the offer allows.
+    }
+    this.applyMediaRights();
+  }
+
+  /** Robot side: put each local track on its sender if the session allows it, else take it off. */
+  private applyMediaRights(): void {
+    for (const [kind, sender] of this.senders) {
+      const track = this.localTracks.get(kind) ?? null;
+      const denied = this.guard.outgoingMedia(kind);
+      const wanted = denied ? null : track;
+      // Report once each time a track becomes held back.
+      if (denied && track && !this.reportedMedia.has(kind)) this.emit('denied', { ...denied, direction: 'out' });
+      if (denied) this.reportedMedia.add(kind);
+      else this.reportedMedia.delete(kind);
+      if (sender.track !== wanted) {
+        sender.replaceTrack(wanted).catch((err: Error) => console.warn(`[roboserver] could not update ${kind} track: ${err.message}`));
+      }
     }
   }
 

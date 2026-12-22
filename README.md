@@ -8,8 +8,8 @@ A small **broker-server** introduces the two sides. After that, the robot and th
 
 **Status:** prototype.
 
-- Working: signaling, WebRTC media, the JSON data channel, and broker-provided STUN/TURN servers. Browsers work on both sides, and a Node.js robot (e.g. a Raspberry Pi camera) streams video to browser controllers, adapting to each controller's connection.
-- Not built yet: authentication, and the controller side in Node.js.
+- Working: signaling, WebRTC media, the JSON data channel, broker-provided STUN/TURN servers, and optional security (authentication, access control, and session tokens the robot enforces). Browsers work on both sides, and a Node.js robot (e.g. a Raspberry Pi camera) streams video to browser controllers, adapting to each controller's connection.
+- Not built yet: plugging in a specific CA or IAM is left to you (interfaces and development stand-ins are included), and the controller side in Node.js.
 
 Requires Node.js 22.12 or newer.
 
@@ -17,6 +17,7 @@ More detail:
 
 - [Signaling contract](docs/signaling.md): every method, event, and error, flow diagrams, and the library API.
 - [Configuration file](docs/configuration.md): every setting, precedence, validation, and loading.
+- [Security](docs/security.md): authentication, access control, session tokens, and how to plug in your CA and IAM.
 - [Requirements](docs/requirements.md): requirements by module, with status.
 - [Deploying the broker and TURN server](examples/broker/README.md).
 
@@ -27,8 +28,8 @@ More detail:
 | [`@roboserver/protocol`](packages/protocol) | anywhere | Message types, frames, error codes, request/response helper, shared defaults. No dependencies. |
 | [`@roboserver/broker`](packages/broker) | Node.js | The broker-server: registration, discovery, presence, signaling relay, and handing out STUN/TURN servers. |
 | [`@roboserver/client`](packages/client) | browsers (signaling also in Node.js 22+) | `RobotNode` and `ControlNode` (broker connection), `Session` (signaling), and `PeerLink` (the WebRTC connection). |
-| [`@roboserver/client-node`](packages/client-node) | Node.js | `NodePeerLink`: the robot side of a peer link in Node.js, via node-datachannel. Sends already-encoded H.264 video (no re-encoding, no adaptation) and JSON messages to browser controllers. Includes `H264FrameSplitter` for encoder output. For video that adapts to each viewer, use `PeerLink` from `@roboserver/client` with libwebrtc (`@roamhq/wrtc`) instead, as the Raspberry Pi example does. |
 | [`@roboserver/config`](packages/config) | anywhere (file loading in Node.js) | Config file schema, validation, merging, and loading. |
+| [`@roboserver/security`](packages/security) | anywhere (WebCrypto) | Security (off by default): interfaces for plugging in a CA (identity) and an IAM (access control), the permission vocabulary, and broker-signed session tokens that robots enforce. No CA or IAM is included; `@roboserver/security/utilities` has insecure development stand-ins. See [docs/security.md](docs/security.md). |
 
 ## 3. Architecture
 
@@ -119,6 +120,34 @@ sequenceDiagram
 
 The broker's part ends with the candidate exchange at step 22. Once the two sides connect, video, audio, and messages go directly between them, or through the TURN server as a fallback. The STUN and candidate exchange really happens alongside the offer and answer ("trickle ICE"), so the connection starts as soon as a working pair is found.
 
+### Security
+
+Security is **optional and off by default**. Without it, anyone who can reach the broker can register and connect, as in the examples. With it on, every step of the connection flow is checked:
+
+```mermaid
+flowchart LR
+  subgraph yours["Yours: adapters, not part of RoboServer"]
+    CA["CA / identity provider"]
+    IAM["IAM / access control"]
+  end
+  R["Robot-node"] -- "1 prove identity" --> B["Broker-server"]
+  C["Control-node"] -- "1 prove identity" --> B
+  B -- "verify" --> CA
+  B -- "2 decide" --> IAM
+  B -. "3 signed session token" .-> R
+  B -. "3 signed session token" .-> C
+  C == "4 WebRTC: the robot enforces the token" ==> R
+```
+
+1. **Authenticate (CA).** Each endpoint proves its identity to the broker when it registers, normally by signing the broker's one-time challenge with the key of a certificate from your CA. A robot must register under its own identity, so nobody can pose as another robot.
+2. **Authorize (IAM).** The broker asks your IAM what each identity may do: register, see a robot (robots it may not see are invisible), connect to it, and with which rights. Organizations are kept apart unless the IAM explicitly allows crossing.
+3. **Issue a session token.** For each allowed session the broker signs a short-lived token (a JWT, 15 minutes by default) listing the rights: which video and audio tracks, and which data topics the controller may read (`data.read`) or write (`data.write`). The broker renews it while the IAM still allows the session, and ends the session if not.
+4. **Enforce on the robot.** The robot verifies the token with the broker's public keys and enforces it on the peer-to-peer link: it sends only granted tracks, drops messages on topics the controller may not write, and closes the session if the token expires without renewal. The controller side doesn't need to be trusted.
+
+RoboServer **contains no specific CA or IAM**. `@roboserver/security` defines small interfaces you implement for yours, the permission vocabulary, and the token format; the broker and robot do the rest. For development and testing, `@roboserver/security/utilities` has stand-ins: an identity check that believes whatever an endpoint claims (`insecureDev`), and a generic rule-file authorizer. WebRTC media and data are always encrypted between the peers; use `wss://` (TLS, e.g. through a reverse proxy) for the broker connection in production.
+
+Full guide: [docs/security.md](docs/security.md). Protocol details: [docs/signaling.md, Authentication](docs/signaling.md#authentication-security-enabled).
+
 ### Technologies
 
 | Technology | Role in RoboServer |
@@ -129,7 +158,7 @@ The broker's part ends with the candidate exchange at step 22. Once the two side
 | **STUN** | A device behind a home router doesn't know its own public address. It asks a STUN server, which replies with the address it sees. That address becomes a candidate other peers can try. STUN is cheap and only helps with discovery; no media passes through it. |
 | **TURN** | When no direct path works, for example on mobile networks or strict firewalls, a TURN server relays the media between the two sides. This costs server bandwidth, so it requires credentials. Every TURN server also answers STUN. |
 
-The broker hands out STUN/TURN servers as part of registration. That keeps the server list and the TURN credentials in one place, and it will later allow short-lived, per-endpoint TURN credentials once authentication exists. Clients can add servers of their own after the broker's.
+The broker hands out STUN/TURN servers as part of registration. That keeps the server list and the TURN credentials in one place, and it will later allow short-lived, per-endpoint TURN credentials tied to each authenticated identity. Clients can add servers of their own after the broker's.
 
 ### Protocol and API
 
@@ -169,7 +198,7 @@ Errors carry a code such as `UNKNOWN_ROBOT`, `PEER_UNAVAILABLE`, `REJECTED`, or 
 { "type": "webrtc.candidate",   "candidate": { "candidate": "candidate:…", "sdpMid": "0", "sdpMLineIndex": 0 } }
 ```
 
-**Data channel messages** use the same frame format. `link.send(data)` sends a `message` event. `link.request(method, params)` sends a request that the other side answers through `onRequest`. What goes inside `data` is up to the application; the example pages use `{ "type": "message", "text": "…" }`.
+**Data channel messages** use the same frame format. `link.send(data, { topic })` sends a `message` event, and the other side receives `{ data, topic }`. Topics are free-form labels such as `drive/cmd` or `telemetry/battery` (default `default`). With security, read and write rights are granted per topic. `link.request(method, params)` sends a request that the other side answers through `onRequest`. What goes inside `data` is up to the application; the example pages use `{ "type": "message", "text": "…" }`.
 
 **Library API.** A minimal sketch:
 
@@ -183,7 +212,7 @@ import { RobotNode, PeerLink } from '@roboserver/client';
 const robot = new RobotNode({ brokerUrl: 'ws://broker:8080', id: 'robot-1', name: 'My robot' });
 robot.on('session', (session) => {
   const link = PeerLink.open(session, { localStream: cameraStream });
-  link.on('message', (data) => handleCommand(data));
+  link.on('message', ({ data, topic }) => handleCommand(topic, data));
 });
 await robot.start();
 
@@ -196,6 +225,7 @@ const link = PeerLink.open(await control.connect('robot-1'), { receive: { audio:
 video.srcObject = link.remoteStream;
 await link.ready;
 link.send({ type: 'message', text: 'hello' });
+link.send({ speed: 0.5 }, { topic: 'drive/cmd' });
 ```
 
 **Configuration schema.** Settings for the broker, robot-nodes, and control-nodes can live in one JSON file with `broker`, `client`, `robot`, and `control` sections. It's validated against [packages/config/schema/roboserver.config.schema.json](packages/config/schema/roboserver.config.schema.json). Point `$schema` at that file for editor autocomplete. Every setting is described in [docs/configuration.md](docs/configuration.md).
@@ -291,6 +321,51 @@ Optional settings, as environment variables:
 **Check the TURN server:** open one of the pages below with `?relay`. All media then goes through TURN, and the controller's stats line should show `path: relay ↔ … (relayed)`. Use `?relay` on one page only.
 
 More detail, including the security status: [examples/broker/README.md](examples/broker/README.md).
+
+#### CA (identity)
+
+The CA decides *who* an endpoint is ([Security](#security) step 1). RoboServer has no CA of its own, so the example uses an **insecure development stand-in**: the broker believes whatever identity an endpoint claims. The robot claims its ID (e.g. `pi-robot`), and the controller page claims `user:<name>` from its name field.
+
+Security is off in the example configs. To turn it on with the stand-in, add the same section to the broker's config and to each robot's and controller's config:
+
+```json
+"security": { "enabled": true, "insecureDev": true }
+```
+
+- The broker logs a warning at startup. Anyone can claim any identity, so **never use this in production**.
+- Session tokens are still really signed and verified. The broker makes a new signing key at each start, so sessions don't survive a broker restart.
+- Mixing doesn't work, by design: a secured broker refuses unsecured endpoints, and a secured endpoint refuses an unsecured broker.
+- With security on, the broker's `/robots` HTTP endpoint is closed (403).
+
+**A real CA** plugs in as two small adapters from `@roboserver/security`: a `CredentialSource` on each endpoint (e.g. sign the challenge with the device's certificate key) and an `IdentityVerifier` on the broker (check the certificate chain against your CA root, then the signature). They are code, so start the broker from your own program with `startBroker({ security: { identity, authorizer, keys } })`. See [docs/security.md, Plugging in your CA and IAM](docs/security.md#plugging-in-your-ca-and-iam).
+
+#### IAM (access control)
+
+The IAM decides *what* each identity may do ([Security](#security) step 2). With `insecureDev` alone, the stand-in **allows everything**: every controller sees every robot and gets every right, so the session tokens are issued and enforced but never deny anything.
+
+To try real policies without an IAM, point the broker at a rule file, relative to the config file:
+
+```json
+"security": { "enabled": true, "insecureDev": true, "rulesFile": "rules.json" }
+```
+
+For example, this lets robots register, lets anyone register as a controller, gives `user:Alice` full control of every robot, and lets `user:Bob` watch video but not drive:
+
+```json
+{
+  "rules": [
+    { "effect": "allow", "subjects": { "kinds": ["device"] }, "permissions": ["endpoint.register"], "resources": ["endpoint:{principal}"] },
+    { "effect": "allow", "subjects": { "kinds": ["user"] }, "permissions": ["endpoint.register"] },
+    { "effect": "allow", "subjects": { "ids": ["user:Alice"] }, "permissions": ["robot.discover", "robot.connect"] },
+    { "effect": "allow", "subjects": { "ids": ["user:Bob"] }, "permissions": ["robot.discover", "robot.connect"],
+      "grants": [{ "permission": "video.receive", "resource": "robot:{robot}/video:*" }] }
+  ]
+}
+```
+
+Connected as Bob, the controller page shows `Granted: video.receive …`; messages it sends are dropped by the robot, and the robot logs why. Deny rules win over allow rules, anything not allowed is denied, and a malformed file is refused at startup. The rule format is described in [docs/security.md, The rule-file authorizer](docs/security.md#the-rule-file-authorizer).
+
+**A real IAM** plugs in as an `Authorizer` adapter: one `decide()` method that answers questions like "may `user:alice` do `robot.connect` on `robot:pi-7`, and with which rights?". The broker caches decisions, filters discovery in batches, renews session tokens through it, and re-checks all sessions when the IAM signals a policy change.
 
 ### Robot client
 

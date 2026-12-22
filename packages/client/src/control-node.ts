@@ -1,8 +1,12 @@
 import {
   DEFAULT_CONNECT_TIMEOUT_MS,
   randomId,
+  type ConnectParams,
   type ConnectResult,
   type EndpointInfo,
+  type Grant,
+  type ObservedSession,
+  type RobotSessionsResult,
   type ListRobotsResult,
   type Meta,
   type PresenceEvent,
@@ -26,6 +30,11 @@ export interface ConnectOptions {
   meta?: Meta;
   /** Overrides the node's `connectTimeoutMs` for this call. */
   timeoutMs?: number;
+  /**
+   * Security enabled: the session rights wanted, e.g. only `video.receive` for watching. Omit for
+   * whatever the broker's IAM allows. The granted rights are on `session.grants`.
+   */
+  requested?: Grant[];
 }
 
 export interface ControlNodeEvents extends BrokerClientEvents {
@@ -57,11 +66,21 @@ export class ControlNode extends BrokerClient<ControlNodeEvents> {
 
   /** Ask a robot for a session. Resolves once the robot accepts. */
   async connect(robotId: string, options: ConnectOptions = {}): Promise<Session> {
-    const params: { robotId: string; meta?: Meta } = { robotId };
+    const params: ConnectParams = { robotId };
     if (options.meta) params.meta = options.meta;
+    if (options.requested) params.requested = options.requested;
     const timeoutMs = options.timeoutMs ?? this.options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     const info = await this.request<ConnectResult>('session.connect', params, timeoutMs);
-    return this.createSession(info);
+    return this.createSession(
+      info,
+      info.grants ? { authorization: { grants: info.grants, ...(info.tokenExpiresAt ? { expiresAt: info.tokenExpiresAt } : {}), ...(info.token ? { token: info.token } : {}) } } : {},
+    );
+  }
+
+  /** Who is connected to a robot. With security, needs `session.observe` on it. */
+  async robotSessions(robotId: string): Promise<ObservedSession[]> {
+    const result = await this.request<RobotSessionsResult>('robot.sessions', { robotId });
+    return result.sessions;
   }
 
   /** Open sessions. */

@@ -6,9 +6,9 @@
   "workspaces": [
     "packages/protocol",
     "packages/config",
+    "packages/security",
     "packages/broker",
     "packages/client",
-    "packages/client-node",
     "examples/broker",
     "examples/robot/browser",
     "examples/robot/pi",

@@ -2,7 +2,10 @@ export {
   BrokerClient,
   type BrokerClientEvents,
   type BrokerClientOptions,
+  type BrokerSecurityInfo,
+  type ClientSecurityOptions,
   type ConnectionState,
+  type CredentialSource,
   type ReconnectOptions,
   type WebSocketConstructor,
 } from './broker-client.js';
@@ -23,9 +26,16 @@ export {
   type PeerLinkState,
   type PeerSignal,
 } from './peer-link.js';
+export { SessionGuard, type AccessDenied, type MediaKind } from './guard.js';
 export {
+  DEFAULT_TOPIC,
   ErrorCode,
   RoboServerError,
+  type AuthChallenge,
+  type Credential,
+  type DataMessage,
+  type Grant,
+  type ObservedSession,
   type EndpointInfo,
   type EndpointStatus,
   type IceServer,
@@ -33,5 +43,9 @@ export {
   type PresenceChange,
   type PresenceEvent,
   type Role,
+  type PrincipalInfo,
+  type SendOptions,
   type SessionInfo,
+  type SessionTokenEvent,
+  SessionCloseReason,
 } from '@roboserver/protocol';

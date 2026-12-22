@@ -36,6 +36,23 @@ One file can hold every section, so a whole deployment can share one file. Each 
 
 ## Sections
 
+### `security`
+
+Off by default: without this section, or with `"enabled": false`, everything behaves as it does without security. Applies to whichever role reads the file. See [security.md](security.md).
+
+- **Real CA and IAM adapters are code,** so `"enabled": true` on its own can't be fully set up from JSON. Start the broker from your own program with `startBroker({ security: { identity, authorizer, keys } })`, and give endpoints `security: { credentials }`. The broker command line and the examples stop with an explanation in that case.
+- **`"insecureDev": true` runs the whole flow without a CA or IAM:** the broker believes whatever identity an endpoint claims, and allows everything. Session tokens are still signed. The examples claim the robot ID, or `user:<name>` for the controller page. Development only.
+- **Work in progress:** authentication works (phase 2). Discovery filtering, session decisions and robot-side enforcement of session tokens come next.
+
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | Turn security on. Broker: authenticate endpoints, check access, issue session tokens. Endpoint: require a broker that does so, and enforce session tokens. |
+| `insecureDev` | boolean | `false` | Development only: identities are taken on trust (no CA) and everything is allowed (no IAM) unless `rulesFile` is set, while session tokens are still signed and enforced. Logs a warning. |
+| `requireTls` | boolean | `false` | Refuse `ws://` broker connections; require `wss://`. |
+| `rulesFile` | string | | Broker: a JSON rule file for the built-in `RuleAuthorizer`, relative to the config file. Replaces allow-all under `insecureDev`. See [security.md](security.md#the-rule-file-authorizer). |
+| `sessionTokenTtlSec` | integer 60-86400 | `900` | Broker: lifetime of session tokens. They're renewed while the session is allowed, so sessions can last longer. |
+| `clockSkewSec` | integer 0-600 | `60` | Tolerance for clock differences when checking token times. |
+
 ### `broker`
 
 | Key | Type | Default | Description |

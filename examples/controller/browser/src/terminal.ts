@@ -25,9 +25,9 @@ export class Terminal {
     this.add({ kind: 'sent', arrow: '→', who: `to ${to}`, text });
   }
 
-  /** A message this page received. */
-  received(from: string, data: unknown): void {
-    this.add({ kind: 'received', arrow: '←', who: `from ${from}`, text: describe(data) });
+  /** A message this page received. The topic is shown unless it is the default one. */
+  received(from: string, data: unknown, topic?: string): void {
+    this.add({ kind: 'received', arrow: '←', who: `from ${from}${topic && topic !== 'default' ? ` [${topic}]` : ''}`, text: describe(data) });
   }
 
   /** Remove every line, including the stored ones. */

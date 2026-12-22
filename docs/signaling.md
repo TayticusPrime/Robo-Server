@@ -11,6 +11,7 @@ Requirements are tracked separately in [requirements.md](requirements.md), and e
 - [Overall flow](#overall-flow)
 - [Wire format](#wire-format)
 - [Broker methods](#broker-methods)
+- [Authentication (security enabled)](#authentication-security-enabled)
 - [Broker to robot methods](#broker-to-robot-methods)
 - [Events](#events)
 - [Errors](#errors)
@@ -146,6 +147,7 @@ Available to: both roles. Must be the first request on a connection.
 | `name` | string | Display name, 1-200 characters. Defaults to the ID. |
 | `capabilities` | string[] | Free-form tags such as `video`, `audio`, `control`. Up to 64. |
 | `meta` | object | Free-form application data. |
+| `credential` | object | Required when the broker has security enabled: `{ "type": "…", … }`, answering the nonce from `auth.hello`. See [Authentication](#authentication-security-enabled). |
 
 Result:
 
@@ -166,7 +168,8 @@ Rules:
 - If the ID is already registered **with the same role**, the newest connection wins. The broker closes the old socket with close code `4001` (Replaced), and that client stops instead of reconnecting.
 - If the ID is registered **with a different role**: `ID_CONFLICT`.
 - Calling `register` twice on one connection: `ALREADY_REGISTERED`.
-- `iceServers` comes from the broker's `iceServers` option: a fixed list, or a function called for each registration so the broker can issue per-endpoint TURN credentials (BRK-ICE). Endpoints use it for their peer connections and can add their own servers after it (CLI-11).
+- `iceServers` comes from the broker's `iceServers` option: a fixed list, or a function called for each registration so the broker can issue per-endpoint TURN credentials (BRK-ICE). With security, the function also receives the endpoint's principal. Endpoints use it for their peer connections and can add their own servers after it (CLI-11).
+- With security enabled, the result also has `"security": { "principal": { "id", "kind", "org"?, "name"?, "expiresAt"? }, "brokerId": "…", "tokenKeys": [JWK, …] }`, and the takeover rule above only applies within one identity (see below).
 
 ### `robots.list`
 
@@ -175,6 +178,14 @@ Implements: BRK-DISC-01, BRK-DISC-02.
 Available to: control-nodes only (`ROLE_NOT_ALLOWED` otherwise). No params.
 
 Result: `{ "robots": EndpointInfo[] }`, sorted by ID. Includes robots inside their grace period, with `status: "disconnected"`.
+
+With security, only robots the caller may `robot.discover` are listed, and `EndpointInfo` carries the robot's `org`.
+
+### `robot.sessions`
+
+Available to: control-nodes only. Params: `{ "robotId": "…" }`.
+
+Result: `{ "sessions": [{ "sessionId", "controlId", "controlName", "principal"? }] }`, the robot's active sessions. With security, needs `session.observe` on the robot (`FORBIDDEN` otherwise), and `principal` is the controller's identity.
 
 ### `session.connect`
 
@@ -186,10 +197,11 @@ Available to: control-nodes only.
 | --- | --- | --- |
 | `robotId` | string | Required. |
 | `meta` | object | Passed to the robot's accept handler. |
+| `requested` | `Grant[]` | Security only: the session rights wanted (`{ permission, resource, constraints? }`, up to 64). Omit for whatever the IAM allows. |
 
-The broker forwards a `session.request` to the robot and waits up to 10 s. Result: `{ sessionId, robotId, controlId }`.
+The broker forwards a `session.request` to the robot and waits up to 10 s. Result: `{ sessionId, robotId, controlId }`, plus with security `grants` (the rights granted, after any narrowing by the robot), `token` (the signed session token) and `tokenExpiresAt`.
 
-Errors: `UNKNOWN_ROBOT`, `ROBOT_UNAVAILABLE` (robot disconnected), `REJECTED` (with the robot's reason), `TIMEOUT` (the robot didn't answer).
+Errors: `UNKNOWN_ROBOT` (also when the caller may not see the robot), `FORBIDDEN` (security: not allowed to connect), `ROBOT_UNAVAILABLE` (robot disconnected), `REJECTED` (with the robot's reason), `TIMEOUT` (the robot didn't answer).
 
 A control-node may hold several sessions, and a robot may accept sessions from several control-nodes.
 
@@ -214,6 +226,47 @@ Implements: BRK-SES-09.
 
 Available to: either party. Params: `{ sessionId, reason? }`. Result: `{}`. The other party receives `session.closed`.
 
+## Authentication (security enabled)
+
+Implements: SEC-09. Only when the broker is started with `security`; otherwise `auth.hello` answers `{ "security": false }` and nothing below applies. Background and decisions: [security.md](security.md).
+
+```mermaid
+sequenceDiagram
+  participant E as Endpoint
+  participant B as Broker
+  participant V as IdentityVerifier (CA adapter)
+  participant A as Authorizer (IAM adapter)
+  E->>B: auth.hello {}
+  B-->>E: { security: true, challenge: { nonce, credentialTypes, brokerId }, tokenKeys, requireTls }
+  Note over E: credential = sign nonce with the endpoint's key, plus its certificate (adapter-specific)
+  E->>B: register { role, id, …, credential }
+  B->>V: verify(credential, challenge)
+  V-->>B: principal { id, kind, org, attributes, expiresAt }
+  B->>A: decide(principal, endpoint.register, endpoint:<id>)
+  A-->>B: allow / deny
+  B-->>E: register result + security { principal, brokerId, tokenKeys }
+  Note over E,B: before expiresAt: auth.hello, then auth.refresh { credential }
+```
+
+**`auth.hello`**: available before and after registration. No params. Result `{ "security": false }`, or `{ "security": true, "challenge": { "nonce", "credentialTypes", "brokerId" }, "tokenKeys": [...], "requireTls": bool }`. Each call replaces the connection's challenge; the nonce is single-use and valid for 60 s.
+
+**`register` with security** checks, in order:
+
+1. **A credential and an open challenge**, else `AUTH_REQUIRED`. The challenge is used up whether or not verification succeeds.
+2. **The identity adapter verifies the credential** against the challenge; failure gives `AUTH_FAILED`, with details in the broker log only. A credential that's already expired also gives `AUTH_FAILED`.
+3. **Robots must register with their identity as ID** (`id` = principal ID), so nobody can pose as another robot: `FORBIDDEN` otherwise. Control-nodes keep a per-connection ID; their principal travels alongside it.
+4. **The IAM adapter decides `endpoint.register`** on `endpoint:<id>`; a denial gives `FORBIDDEN`. Without an authorizer, everything is denied.
+5. **An ID held by a different identity** (live or within its grace period) can't be taken over: `ID_CONFLICT`. The same identity may replace its own registration as before (old socket closed with `4001`).
+
+**`auth.refresh`** `{ "credential" }`: registered connections only, after a fresh `auth.hello`. It must prove the same principal, else `AUTH_FAILED`. Result `{ "principal" }` with the new `expiresAt`. Clients refresh automatically 60 s before expiry; if no refresh succeeds, the broker closes the socket at expiry with `4003`, and the client reconnects and authenticates afresh.
+
+**Other rules:**
+
+- **Register in time:** a connection must register within 30 s (`registerTimeoutMs`), or it's closed with `4004`.
+- **`requireTls`:** connections that aren't TLS are closed with `4005`, and clients don't retry. TLS means the broker's own TLS, or a reverse proxy's, recognized by `X-Forwarded-Proto: https`; only rely on that header if the broker port is reachable solely through the proxy. A client with `requireTls` refuses `ws://` URLs itself.
+- **Downgrade protection:** a client configured with security refuses a broker that answers `auth.hello` with `security: false`, or registers it without a `security` result.
+- **HTTP `/robots`** answers `403` when security is enabled, because who may see which robot depends on the identity.
+
 ## Broker to robot methods
 
 ### `session.request`
@@ -226,11 +279,14 @@ The broker asks a robot to accept a session. Params:
 {
   "session": { "sessionId": "session-…", "robotId": "robot-1", "controlId": "control-…" },
   "control": { /* EndpointInfo of the requesting control-node */ },
-  "meta": { /* from session.connect */ }
+  "meta": { /* from session.connect */ },
+  "principal": { "id", "kind", "org"?, "name"? },   // security only: the controller's identity
+  "grants": [ /* security only: the session's rights */ ],
+  "token": "eyJ…"                                    // security only: the signed session token
 }
 ```
 
-To accept, the robot answers `{ "accepted": true }`. To reject, it answers with error code `REJECTED`; the message is passed to the control-node.
+To accept, the robot answers `{ "accepted": true }`. With security, the robot first verifies `token` (signature with the broker's keys, issuer, audience `robot:<its id>`, session, controller, expiry) and refuses with `TOKEN_INVALID` if it fails; it enforces the token's grants, not the plain `grants` field. It may narrow the rights by answering `{ "accepted": true, "grants": [...] }`; the broker keeps only grants the token covers and sends the robot a matching token with `session.token`. To reject, it answers with error code `REJECTED`; the message is passed to the control-node.
 
 ## Events
 
@@ -238,11 +294,12 @@ Implements: BRK-PRES-01 to BRK-PRES-03, BRK-SES-07, BRK-SES-09.
 
 | Event | Sent to | Data |
 | --- | --- | --- |
-| `presence` | all control-nodes | `{ change: "live" \| "disconnected" \| "removed", endpoint: EndpointInfo }`, for robot-nodes only |
+| `presence` | all control-nodes (with security: those that may `robot.discover` the robot) | `{ change: "live" \| "disconnected" \| "removed", endpoint: EndpointInfo }`, for robot-nodes only |
 | `session.signal` | the other party | `{ sessionId, from, data }` |
 | `session.closed` | the other party | `{ sessionId, reason, by }`. `by` is an endpoint ID or `"broker"`. |
+| `session.token` | both parties (security) | `{ sessionId, token, expiresAt, grants }`: a renewed session token. Also sent after a re-registration for each resumed session. |
 
-Session close reasons set by the library: `closed` (default), `stopped` (the client stopped), `expired` (one side no longer knows the session after a reconnect), `peer-removed` (the other party's grace period ran out).
+Session close reasons set by the library: `closed` (default), `stopped` (the client stopped), `expired` (one side no longer knows the session after a reconnect), `peer-removed` (the other party's grace period ran out), and with security `revoked` (the IAM no longer allows the session) and `token-expired` (the robot's token ran out without renewal).
 
 ## Errors
 
@@ -268,7 +325,9 @@ Implements: PRO-05.
 
 These cover connections only. Application errors belong in the data the application sends.
 
-WebSocket close codes the broker uses: `1001` (broker shutting down) and `4001` (replaced by a newer registration with the same ID). A client that closes with `1000` is treated as stopping on purpose.
+WebSocket close codes the broker uses: `1001` (broker shutting down), `4001` (replaced by a newer registration with the same ID), and with security `4003` (credential expired; reconnect), `4004` (didn't register in time), and `4005` (TLS required; don't retry). A client that closes with `1000` is treated as stopping on purpose.
+
+Security error codes: `AUTH_REQUIRED` (no credential or challenge), `AUTH_FAILED` (credential rejected), `FORBIDDEN` (authenticated but not allowed), `TOKEN_INVALID` and `TOKEN_EXPIRED` (session tokens). Clients don't retry registration after `AUTH_REQUIRED`, `AUTH_FAILED` or `FORBIDDEN`.
 
 ## Presence and reconnection
 
@@ -396,6 +455,7 @@ control.on('presence', ({ change, endpoint }) => { /* … */ });
 await control.start();
 const robots = await control.listRobots();
 const session = await control.connect('robot-1', { meta: { purpose: 'teleop' } });
+// with security: session.grants; control.connect(id, { requested: [...] }); control.robotSessions(id)
 session.on('signal', (data) => { /* … */ });
 await session.signal({ type: 'hello' });
 await session.close();
@@ -469,10 +529,16 @@ sequenceDiagram
 
 The data channel uses the same frame format as the broker connection ([Wire format](#wire-format)):
 
-- `link.send(data)` sends an event frame `{ "kind": "event", "event": "message", "data": … }`; the other side gets a `message` event.
+- `link.send(data, { topic })` sends an event frame `{ "kind": "event", "event": "message", "data": …, "topic": "drive/cmd" }`. The other side gets a `message` event with `{ data, topic }`.
 - `link.request(method, params, { timeoutMs })` sends a request and waits for the other side's `onRequest` handler to answer. Default timeout 10 s.
 
 The library doesn't define what's inside `data`. The example pages use `{ "type": "message", "text": "…" }`.
+
+**Topics** label messages so that access can be granted per topic later (read telemetry, but write only to `drive/*`):
+
+- **Free-form:** applications make up whatever topics they need. Segments are separated by `/`, made of letters, digits and `. _ - :`, up to 256 characters. No `*`: that is the wildcard in permissions.
+- **Default topic `default`.** It is used when none is given, and is left out of the frame.
+- **Reserved:** `rpc/<method>` names requests, and `sys/` carries the library's own messages. `send()` refuses both, and messages on `sys/` are never delivered to the application.
 
 ### API
 
@@ -481,14 +547,15 @@ The library doesn't define what's inside `data`. The example pages use `{ "type"
 const session = await control.connect('robot-1');
 const link = PeerLink.open(session, { receive: { audio: true, video: true } });
 video.srcObject = link.remoteStream;
-link.on('message', (data) => { /* … */ });
+link.on('message', ({ data, topic }) => { /* … */ });
 await link.ready;              // data channel open
 link.send({ type: 'message', text: 'hello' });
+link.send({ speed: 0.5 }, { topic: 'drive/cmd' });
 
 // Robot: open the link as soon as the session arrives, so it sees the offer
 robot.on('session', (session) => {
   const link = PeerLink.open(session, { localStream: cameraStream });
-  link.on('message', (data) => { /* … */ });
+  link.on('message', ({ data, topic }) => { /* … */ });
 });
 ```
 
@@ -499,13 +566,17 @@ robot.on('session', (session) => {
 | `state` | `connecting`, `connected`, `disconnected`, `failed`, or `closed`. |
 | `remoteStream: MediaStream` | Every track received from the other side. Attach it to a `<video>` element. |
 | `isOpen` | True while the data channel is open. |
-| `send(data)` | Send any JSON value. Throws if the channel isn't open. |
+| `send(data, { topic }?)` | Send any JSON value. Throws if the channel isn't open. Returns false without sending when the robot's session doesn't let the controller read the topic (security). |
+| `replaceLocalTrack(track)` | Robot side: send this track instead of the current one of its kind (e.g. another resolution), respecting the session's rights. |
+| `guard` | Robot side, security: the `SessionGuard` the link enforces with. |
 | `request(method, params?, { timeoutMs }?)` | Ask the other side and await its answer. |
 | `onRequest(handler)` | Answer the other side's requests. |
 | `getStats()` | The connection's `RTCStatsReport`: bitrate, frame rate, round-trip time, and the chosen path. |
 | `connection` | The underlying `RTCPeerConnection`. |
 | `close(reason?)` | Close the link and its session. |
-| Events | `state`, `open`, `track`, `message`, `closed` |
+| Events | `state`, `open`, `track`, `message`, `denied` (robot side, security: something was dropped or held back), `closed` |
+
+With security, the robot's link enforces the session token: see [security.md, Enforcement on the robot](security.md#enforcement-on-the-robot).
 
 Options: `localStream`, `receive` (controller only), `iceServers` (default `session.iceServers`, i.e. the broker's servers plus local additions; a list here replaces that), `iceTransportPolicy` (`"relay"` forces TURN, handy for testing a TURN server), `connectTimeoutMs`, `requestTimeoutMs`, and `RTCPeerConnection` and `MediaStream` (to supply implementations where there are no global ones).
 
@@ -530,40 +601,6 @@ robot.on('session', (session) => {
 libwebrtc encodes the frames for each connection (VP8, VP9 or AV1; this build has no H.264), and adapts bitrate and frame rate to the connection, as a browser does. wrtc's video source doesn't lower the resolution on its own; [examples/robot/pi](../examples/robot/pi) shows one way to do it. This is how the Raspberry Pi example works.
 
 Closing either side closes the session too, and the session closing closes the link. If the direct connection drops, the link reports `disconnected` or `failed`; automatic recovery (ICE restart) isn't built yet.
-
-### Node.js robots (`@roboserver/client-node`)
-
-Implements: PEER-15, PEER-18, PEER-19.
-
-`NodePeerLink` is the robot side of a peer link for Node.js, built on node-datachannel. It uses the same signals and the same data channel as `PeerLink`, so browser controllers connect to it unchanged.
-
-It suits a source that already produces H.264, sent without re-encoding. It doesn't adapt to the connection: node-datachannel has no bandwidth estimation, and an external encoder can't be steered by it. For video that adapts to each viewer, use `PeerLink` with libwebrtc (above).
-
-```ts
-import { RobotNode } from '@roboserver/client';
-import { NodePeerLink, H264FrameSplitter } from '@roboserver/client-node';
-
-const links = new Set<NodePeerLink>();
-const splitter = new H264FrameSplitter((frame) => {
-  for (const link of links) link.sendVideoFrame(frame.data, frame.timestampMs);
-});
-encoder.stdout.on('data', (chunk) => splitter.push(chunk)); // any H.264 Annex-B stream
-
-robot.on('session', (session) => {
-  const link = NodePeerLink.open(session, { video: 'h264' });
-  links.add(link);
-  link.on('message', (data) => link.send(data));
-  link.on('closed', () => links.delete(link));
-});
-```
-
-- **Video is sent as encoded.** `sendVideoFrame()` takes one H.264 access unit in Annex-B form; there is no re-encoding. Frames before the first keyframe are skipped, so the source should produce keyframes regularly, with the SPS/PPS headers repeated.
-- **Codec.** The answer uses the H.264 payload type from the controller's offer: packetization-mode 1, constrained baseline preferred.
-- **Unused media sections are answered as inactive**, so a video-only robot doesn't leave the controller waiting for audio.
-- **ICE servers.** It uses `session.iceServers` (the broker's, plus local ones), converted to node-datachannel's format. `stuns:` URLs are skipped.
-- **Members:** `ready`, `state`, `isOpen`, `isVideoOpen`, `send`, `request`, `onRequest`, `sendVideoFrame`, `selectedPath()` (the route's candidate types and addresses), and `close`. Events: `state`, `open`, `videoopen`, `message`, `closed`.
-- **Shutdown.** Call `releaseWebRTC()` when shutting down, so node-datachannel lets the process exit.
-- **Limits so far:** robot side only (it answers; it doesn't offer). No renegotiation. No receiving media. No bitrate or quality adaptation.
 
 ## Configuration defaults
 

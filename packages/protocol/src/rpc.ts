@@ -3,7 +3,8 @@ import { ErrorCode, RoboServerError, toRoboServerError } from './errors.js';
 import { encodeFrame, parseFrame, type Frame, type RequestFrame } from './frames.js';
 
 export type RequestHandler = (method: string, params: unknown) => unknown | Promise<unknown>;
-export type EventHandler = (event: string, data: unknown) => void;
+/** `topic` is set only if the frame carried one (data-channel messages). */
+export type EventHandler = (event: string, data: unknown, topic: string | undefined) => void;
 
 export interface RpcConnectionOptions {
   /** Sends one text message on the underlying socket. */
@@ -66,11 +67,11 @@ export class RpcConnection {
     });
   }
 
-  /** Send a one-way event. Silently dropped if the connection is closed. */
-  notify(event: string, data?: unknown): void {
+  /** Send a one-way event, optionally with a topic. Silently dropped if the connection is closed. */
+  notify(event: string, data?: unknown, topic?: string): void {
     if (this.closed) return;
     try {
-      this.options.send(encodeFrame({ kind: 'event', event, data }));
+      this.options.send(encodeFrame(topic === undefined ? { kind: 'event', event, data } : { kind: 'event', event, data, topic }));
     } catch {
       // Socket is going away; the close handler cleans up.
     }
@@ -95,7 +96,7 @@ export class RpcConnection {
         return;
       }
       case 'event':
-        this.options.onEvent?.(frame.event, frame.data);
+        this.options.onEvent?.(frame.event, frame.data, frame.topic);
         return;
       case 'request':
         void this.answer(frame);

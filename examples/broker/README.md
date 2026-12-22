@@ -96,10 +96,10 @@ On the robot and controller pages, after connecting, the terminal shows `ICE ser
 
 This is a prototype setup:
 
-- There is no authentication yet.
+- Security (authentication, access control, session tokens) is off in the example config. It can be turned on with development stand-ins for the CA and IAM: see the main [README, CA and IAM](../../README.md#ca-identity).
 - The TURN password is one fixed, shared password.
 - Connections use plain `turn:` (no TLS).
 
-The broker can already create per-endpoint credentials: pass a function as `iceServers` to `startBroker`. Short-lived TURN credentials tied to authentication come later.
+The broker can already create per-endpoint credentials: pass a function as `iceServers` to `startBroker`. Short-lived TURN credentials tied to each authenticated identity come later.
 
 The generated coturn config refuses to relay into private address ranges, including the VM's own network and the cloud metadata server, and caps the total number of relayed sessions.

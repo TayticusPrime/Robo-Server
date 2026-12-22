@@ -1,4 +1,5 @@
 import type { ErrorPayload } from './errors.js';
+import { isValidTopic } from './topics.js';
 
 /**
  * Every WebSocket message is one JSON-encoded frame. There are three kinds:
@@ -37,6 +38,8 @@ export interface EventFrame {
   kind: 'event';
   event: string;
   data?: unknown;
+  /** Data channel only: the message's topic. Omitted means the default topic. See topics.ts. */
+  topic?: string;
 }
 
 export type Frame = RequestFrame | ResponseFrame | EventFrame;
@@ -69,7 +72,8 @@ export function parseFrame(text: string): Frame | null {
         : null;
     }
     case 'event':
-      return typeof value.event === 'string' ? (value as unknown as EventFrame) : null;
+      if (typeof value.event !== 'string') return null;
+      return value.topic === undefined || isValidTopic(value.topic) ? (value as unknown as EventFrame) : null;
     default:
       return null;
   }

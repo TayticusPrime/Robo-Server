@@ -27,3 +27,9 @@ export const DEFAULT_RECONNECT_INITIAL_DELAY_MS = 500;
 
 /** Cap on the client reconnect delay. */
 export const DEFAULT_RECONNECT_MAX_DELAY_MS = 10_000;
+
+/** Lifetime of a broker-issued session token; renewed while the session stays allowed. */
+export const DEFAULT_SESSION_TOKEN_TTL_SEC = 900;
+
+/** Tolerance for clock differences when checking token times. */
+export const DEFAULT_CLOCK_SKEW_SEC = 60;

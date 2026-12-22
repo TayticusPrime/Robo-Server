@@ -19,6 +19,48 @@
         "type": "string"
       }
     },
+    "security": {
+      "description": "Authentication, access control and session tokens (@roboserver/security). Applies to whichever role reads this file. Off by default: everything behaves as without security.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Turn security on. Broker: authenticate endpoints, check access, issue session tokens. Endpoint: require a broker that does so, and enforce session tokens.",
+          "type": "boolean",
+          "default": false
+        },
+        "insecureDev": {
+          "description": "Development only: identities are taken on trust (no CA) and everything is allowed (no IAM) unless rulesFile is set, while session tokens are still signed and enforced. Logs a warning. Never use in production.",
+          "type": "boolean",
+          "default": false
+        },
+        "requireTls": {
+          "description": "Refuse ws:// broker connections; require wss://.",
+          "type": "boolean",
+          "default": false
+        },
+        "rulesFile": {
+          "description": "Broker: a JSON rule file for the built-in rule authorizer (RuleAuthorizer in @roboserver/security/utilities), relative to this config file. Replaces allow-all under insecureDev.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "sessionTokenTtlSec": {
+          "description": "Broker: lifetime of session tokens in seconds. They are renewed while the session is allowed, so sessions can last longer.",
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400,
+          "default": 900
+        },
+        "clockSkewSec": {
+          "description": "Tolerance for clock differences when checking token times, in seconds.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 600,
+          "default": 60
+        }
+      }
+    },
     "broker": {
       "description": "Broker-server settings.",
       "type": "object",

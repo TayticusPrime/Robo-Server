@@ -14,9 +14,9 @@ export class Terminal {
     this.add('sent', '→', `to ${to}`, text);
   }
 
-  /** A message this page received. */
-  received(from: string, data: unknown): void {
-    this.add('received', '←', `from ${from}`, describe(data));
+  /** A message this page received. The topic is shown unless it is the default one. */
+  received(from: string, data: unknown, topic?: string): void {
+    this.add('received', '←', `from ${from}${topic && topic !== 'default' ? ` [${topic}]` : ''}`, describe(data));
   }
 
   private add(kind: string, arrow: string, who: string, text: string): void {

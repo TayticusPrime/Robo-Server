@@ -1,5 +1,30 @@
-import { ErrorCode, RoboServerError, SessionCloseReason, type IceServer, type Role, type SessionInfo } from '@roboserver/protocol';
+import {
+  DEFAULT_CLOCK_SKEW_SEC,
+  ErrorCode,
+  RoboServerError,
+  SessionCloseReason,
+  type Grant,
+  type IceServer,
+  type PrincipalInfo,
+  type Role,
+  type SessionInfo,
+} from '@roboserver/protocol';
+import { GrantSet, type PermissionName } from '@roboserver/security';
 import { Emitter } from './emitter.js';
+
+/** @internal The session's current rights, from its (verified, on the robot) session token. */
+export interface SessionAuthorization {
+  grants: Grant[];
+  /** ms since epoch. */
+  expiresAt?: number;
+  token?: string;
+}
+
+/** @internal Security details the broker attached to a session. */
+export interface SessionSecurity {
+  authorization?: SessionAuthorization;
+  peerPrincipal?: PrincipalInfo;
+}
 
 export interface SessionClosedInfo {
   reason: string;
@@ -11,6 +36,8 @@ export interface SessionEvents {
   /** Data relayed from the other party. */
   signal: unknown;
   closed: SessionClosedInfo;
+  /** Security enabled: the session token was renewed; the rights may have changed. */
+  authorization: { grants: readonly Grant[]; expiresAt: number | undefined };
 }
 
 export type SessionState = 'open' | 'closed';
@@ -33,8 +60,12 @@ export class Session extends Emitter<SessionEvents> {
   readonly localRole: Role;
   /** STUN/TURN servers for this session's peer connection: the broker's defaults plus local additions. */
   readonly iceServers: IceServer[];
+  /** Security enabled, robot side: who the controller is. */
+  readonly peerPrincipal: PrincipalInfo | undefined;
 
   private stateValue: SessionState = 'open';
+  private auth: { value: SessionAuthorization; set: GrantSet } | undefined;
+  private expiryTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly buffered: unknown[] = [];
 
   /** @internal */
@@ -43,6 +74,7 @@ export class Session extends Emitter<SessionEvents> {
     localRole: Role,
     private readonly transport: SessionTransport,
     iceServers: IceServer[] = [],
+    security: SessionSecurity = {},
   ) {
     super();
     this.id = info.sessionId;
@@ -50,6 +82,55 @@ export class Session extends Emitter<SessionEvents> {
     this.controlId = info.controlId;
     this.localRole = localRole;
     this.iceServers = iceServers;
+    this.peerPrincipal = security.peerPrincipal ? { ...security.peerPrincipal } : undefined;
+    if (security.authorization) this.applyAuthorization(security.authorization);
+  }
+
+  /** Security enabled: the session's rights. Undefined without security. */
+  get grants(): readonly Grant[] | undefined {
+    return this.auth?.value.grants.map((g) => ({ ...g }));
+  }
+
+  /** Security enabled: when the current session token expires (ms since epoch). */
+  get tokenExpiresAt(): number | undefined {
+    return this.auth?.value.expiresAt;
+  }
+
+  /** Security enabled: the current broker-signed session token. */
+  get token(): string | undefined {
+    return this.auth?.value.token;
+  }
+
+  /** True when the session carries rights from a session token (security enabled). */
+  get secured(): boolean {
+    return this.auth !== undefined;
+  }
+
+  /**
+   * Is `permission` on `resource` granted in this session? Always true without security. Robots
+   * enforce this; see `PeerLink`.
+   */
+  allows(permission: PermissionName, resource: string): boolean {
+    return !this.auth || this.auth.set.allows(permission, resource);
+  }
+
+  /** @internal A renewed token. */
+  updateAuthorization(authorization: SessionAuthorization): void {
+    if (this.stateValue === 'closed') return;
+    this.applyAuthorization(authorization);
+    this.emit('authorization', { grants: this.grants ?? [], expiresAt: authorization.expiresAt });
+  }
+
+  private applyAuthorization(authorization: SessionAuthorization): void {
+    this.auth = { value: { ...authorization, grants: authorization.grants.map((g) => ({ ...g })) }, set: new GrantSet(authorization.grants) };
+    clearTimeout(this.expiryTimer);
+    this.expiryTimer = undefined;
+    // The robot closes the session when its token runs out without renewal, e.g. when it lost the
+    // broker. The controller relies on the robot, so differing clocks can't end sessions early.
+    if (this.localRole === 'robot' && authorization.expiresAt !== undefined) {
+      const delay = authorization.expiresAt + DEFAULT_CLOCK_SKEW_SEC * 1000 - Date.now();
+      this.expiryTimer = setTimeout(() => void this.close(SessionCloseReason.TokenExpired).catch(() => {}), Math.min(Math.max(0, delay), 2_000_000_000));
+    }
   }
 
   get state(): SessionState {
@@ -99,6 +180,7 @@ export class Session extends Emitter<SessionEvents> {
   end(reason: string, by: string): void {
     if (this.stateValue === 'closed') return;
     this.stateValue = 'closed';
+    clearTimeout(this.expiryTimer);
     this.buffered.length = 0;
     this.transport.forget(this.id);
     this.emit('closed', { reason, by });

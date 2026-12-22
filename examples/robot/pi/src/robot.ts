@@ -12,8 +12,9 @@
  */
 import { parseArgs } from 'node:util';
 import wrtc from '@roamhq/wrtc';
-import { PeerLink, RobotNode } from '@roboserver/client';
-import { loadConfig, resolveRobotConfig } from '@roboserver/config/node';
+import { DEFAULT_TOPIC, PeerLink, RobotNode } from '@roboserver/client';
+import { loadConfig, resolveRobotConfig, resolveSecurityConfig } from '@roboserver/config/node';
+import { endpointSecurityFromConfig } from '@roboserver/security/utilities';
 import { Camera } from './camera.js';
 import { VideoLadder, ViewerAdapter } from './ladder.js';
 import { resolveCapture, type SourceKind } from './sources.js';
@@ -56,7 +57,10 @@ if (!SOURCES.includes(source)) fail(`--source must be one of: ${SOURCES.join(', 
 const { config, path } = await loadConfig(values.config ? { path: values.config } : {}).catch((err: Error) => fail(err.message));
 const settings = (() => {
   try {
-    return resolveRobotConfig(config);
+    const robotConfig = resolveRobotConfig(config);
+    // With security.insecureDev, the robot claims its ID as identity (no CA): development only.
+    const security = endpointSecurityFromConfig(resolveSecurityConfig(config), { id: robotConfig.id, kind: 'device', ...(robotConfig.name ? { name: robotConfig.name } : {}) });
+    return { ...robotConfig, ...(security ? { security } : {}) };
   } catch (err) {
     return fail((err as Error).message);
   }
@@ -109,6 +113,9 @@ const robot = new RobotNode({
   acceptSession: (request) => {
     controllerNames.set(request.sessionId, request.control.name);
     log('robot', `controller "${request.control.name}" asked to connect: accepted`);
+    if (request.principal) {
+      log('robot', `  identity ${request.principal.id}${request.principal.org ? ` (org ${request.principal.org})` : ''}; rights: ${(request.grants ?? []).map((g) => `${g.permission} ${g.resource}`).join(', ') || 'none'}`);
+    }
     return true;
   },
 });
@@ -118,6 +125,8 @@ robot.on('state', ({ state }) => {
 });
 robot.on('registered', ({ endpoint, resumed }) => {
   log('robot', `${resumed ? 're-registered' : 'registered'} as "${endpoint.id}"`);
+  const auth = robot.brokerSecurity;
+  if (auth) log('robot', `authenticated as "${auth.principal.id}" by broker "${auth.brokerId}"`);
   const urls = robot.iceServers.flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
   log('robot', `ICE servers: ${urls.length ? urls.join(', ') : 'none'}`);
 });
@@ -146,16 +155,20 @@ robot.on('session', (session) => {
     }
   });
   link.on('open', () => log('link', `"${name}": data channel open`));
-  link.on('message', (data) => {
-    // Repeat back what was received. The example pages send { type: "message", text }.
+  link.on('message', ({ data, topic }) => {
+    // Repeat back what was received, on the same topic. The example pages send { type: "message", text }.
     const text = typeof data === 'object' && data !== null && 'text' in data ? String((data as { text: unknown }).text) : JSON.stringify(data);
-    log('message', `from "${name}": ${text} (echoed)`);
+    log('message', `from "${name}"${topic === DEFAULT_TOPIC ? '' : ` on ${topic}`}: ${text} (echoed)`);
     try {
-      link.send(data);
+      if (!link.send(data, { topic })) log('message', `not echoed: "${name}" may not read ${topic}`);
     } catch (err) {
       log('message', `could not echo: ${(err as Error).message}`);
     }
   });
+  link.on('denied', ({ permission, resource, direction }) => {
+    log('security', `"${name}": ${direction === 'in' ? 'dropped' : 'held back'}: no ${permission} on ${resource}`);
+  });
+  session.on('authorization', ({ grants }) => log('security', `"${name}": token renewed; rights: ${grants.map((g) => `${g.permission} ${g.resource}`).join(', ') || 'none'}`));
   link.on('closed', ({ reason }) => {
     adapter.stop();
     links.delete(link);

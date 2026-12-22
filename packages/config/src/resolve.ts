@@ -1,5 +1,6 @@
+import { DEFAULT_CLOCK_SKEW_SEC, DEFAULT_SESSION_TOKEN_TTL_SEC } from '@roboserver/protocol';
 import { ConfigError, validateSection } from './validate.js';
-import type { BrokerConfig, ClientConfig, ControlConfig, RoboServerConfig, RobotConfig } from './types.js';
+import type { BrokerConfig, ClientConfig, ControlConfig, RoboServerConfig, RobotConfig, SecurityConfig } from './types.js';
 
 /** Robot settings ready to pass to `new RobotNode(...)`. */
 export type ResolvedRobotConfig = RobotConfig & { brokerUrl: string; id: string };
@@ -57,4 +58,21 @@ export function resolveControlConfig(config: RoboServerConfig, overrides?: Contr
 export function resolveBrokerConfig(config: RoboServerConfig, overrides?: BrokerConfig): BrokerConfig {
   if (overrides) validateSection('broker', defined(overrides), 'overrides');
   return { ...defined(config.broker), ...defined(overrides) };
+}
+
+/** Security settings with defaults filled in. */
+export type ResolvedSecurityConfig = Required<Omit<SecurityConfig, 'rulesFile'>> & Pick<SecurityConfig, 'rulesFile'>;
+
+/** The `security` section with defaults filled in. With no section, security is off. */
+export function resolveSecurityConfig(config: RoboServerConfig, overrides?: SecurityConfig): ResolvedSecurityConfig {
+  if (overrides) validateSection('security', defined(overrides), 'overrides');
+  return {
+    enabled: false,
+    insecureDev: false,
+    requireTls: false,
+    sessionTokenTtlSec: DEFAULT_SESSION_TOKEN_TTL_SEC,
+    clockSkewSec: DEFAULT_CLOCK_SKEW_SEC,
+    ...defined(config.security),
+    ...defined(overrides),
+  };
 }

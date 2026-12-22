@@ -13,6 +13,7 @@
   "dependencies": {
     "@roamhq/wrtc": "^0.10.0",
     "@roboserver/client": "0.1.0",
-    "@roboserver/config": "0.1.0"
+    "@roboserver/config": "0.1.0",
+    "@roboserver/security": "0.1.0"
   }
 }

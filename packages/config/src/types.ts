@@ -57,6 +57,18 @@ export interface BrokerConfig {
   iceServers?: IceServerConfig[];
 }
 
+/** See @roboserver/security. Off by default. */
+export interface SecurityConfig {
+  enabled?: boolean;
+  /** Development only: trusted identities, allow-all access, real session tokens. */
+  insecureDev?: boolean;
+  requireTls?: boolean;
+  /** Broker: JSON rule file for RuleAuthorizer, relative to the config file. */
+  rulesFile?: string;
+  sessionTokenTtlSec?: number;
+  clockSkewSec?: number;
+}
+
 export interface RoboServerConfig {
   /** Path or URL of the JSON Schema, for editor autocomplete. Ignored at runtime. */
   $schema?: string;
@@ -65,6 +77,8 @@ export interface RoboServerConfig {
    * with `"brokerUrl": "ws://${host}:8080"`. Replaced when the file is validated.
    */
   vars?: Record<string, string>;
+  /** Shared by whichever role reads this file. */
+  security?: SecurityConfig;
   broker?: BrokerConfig;
   /** Defaults for both `robot` and `control`. */
   client?: ClientConfig;
@@ -72,4 +86,4 @@ export interface RoboServerConfig {
   control?: ControlConfig;
 }
 
-export type ConfigSection = 'broker' | 'client' | 'robot' | 'control';
+export type ConfigSection = 'security' | 'broker' | 'client' | 'robot' | 'control';

@@ -1,0 +1,26 @@
+{
+  "name": "@roboserver/security",
+  "version": "0.1.0",
+  "description": "Security interfaces for RoboServer: identity (CA) and access (IAM) adapters, the permission vocabulary, and broker-issued session tokens that endpoints enforce. Runs in browsers and Node.js.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./utilities": {
+      "types": "./dist/utilities/index.d.ts",
+      "default": "./dist/utilities/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "dependencies": {
+    "@roboserver/protocol": "0.1.0",
+    "jose": "^6.3.1"
+  }
+}

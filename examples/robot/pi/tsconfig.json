@@ -9,6 +9,7 @@
   "include": ["src"],
   "references": [
     { "path": "../../../packages/client" },
-    { "path": "../../../packages/config" }
+    { "path": "../../../packages/config" },
+    { "path": "../../../packages/security" }
   ]
 }

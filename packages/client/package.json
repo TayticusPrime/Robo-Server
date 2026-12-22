@@ -16,6 +16,7 @@
   ],
   "sideEffects": false,
   "dependencies": {
-    "@roboserver/protocol": "0.1.0"
+    "@roboserver/protocol": "0.1.0",
+    "@roboserver/security": "0.1.0"
   }
 }

@@ -2,7 +2,11 @@ import {
   ErrorCode,
   RoboServerError,
   isValidEndpointId,
+  type AuthRefreshParams,
   type CloseSessionParams,
+  type Credential,
+  type Grant,
+  type RobotSessionsParams,
   type ConnectParams,
   type Meta,
   type RegisterParams,
@@ -76,7 +80,21 @@ export function parseRegister(params: unknown): RegisterParams {
 
   const meta = optionalMeta(p.meta, 'meta');
   if (meta) result.meta = meta;
+  if (p.credential !== undefined) result.credential = credential(p.credential);
   return result;
+}
+
+/** Shape only; what's inside belongs to the identity adapter for that type. */
+function credential(value: unknown): Credential {
+  if (!isObject(value) || typeof value.type !== 'string' || value.type.length === 0 || value.type.length > 64) {
+    throw bad('credential must be an object with a "type" string');
+  }
+  return value as Credential;
+}
+
+export function parseAuthRefresh(params: unknown): AuthRefreshParams {
+  const p = paramsObject(params);
+  return { credential: credential(p.credential) };
 }
 
 export function parseConnect(params: unknown): ConnectParams {
@@ -84,7 +102,26 @@ export function parseConnect(params: unknown): ConnectParams {
   const result: ConnectParams = { robotId: endpointId(p.robotId, 'robotId') };
   const meta = optionalMeta(p.meta, 'meta');
   if (meta) result.meta = meta;
+  if (p.requested !== undefined) result.requested = grantList(p.requested, 'requested');
   return result;
+}
+
+const MAX_REQUESTED_GRANTS = 64;
+
+function grantList(value: unknown, field: string): Grant[] {
+  if (!Array.isArray(value) || value.length > MAX_REQUESTED_GRANTS) throw bad(`${field} must be an array of up to ${MAX_REQUESTED_GRANTS} grants`);
+  return value.map((g, i) => {
+    if (!isObject(g) || typeof g.permission !== 'string' || typeof g.resource !== 'string' || g.permission.length > 128 || g.resource.length > 512) {
+      throw bad(`${field}[${i}] must be { permission, resource } strings`);
+    }
+    if (g.constraints !== undefined && !isObject(g.constraints)) throw bad(`${field}[${i}].constraints must be an object`);
+    return { permission: g.permission, resource: g.resource, ...(g.constraints ? { constraints: g.constraints } : {}) };
+  });
+}
+
+export function parseRobotSessions(params: unknown): RobotSessionsParams {
+  const p = paramsObject(params);
+  return { robotId: endpointId(p.robotId, 'robotId') };
 }
 
 export function parseSignal(params: unknown): SignalParams {

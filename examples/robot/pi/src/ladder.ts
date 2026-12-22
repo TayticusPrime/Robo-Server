@@ -183,13 +183,14 @@ export class ViewerAdapter {
   }
 
   private async switchTo(level: number, why: string): Promise<void> {
-    const sender = this.link?.connection.getSenders().find((s) => s.track?.kind === 'video');
-    if (!sender) return;
+    const link = this.link;
+    if (!link) return;
     this.switching = true;
     const { ladder } = this.options;
     const next = ladder.take(level);
     try {
-      await sender.replaceTrack(next);
+      // Through the link, so a session without video rights keeps the video held back.
+      await link.replaceLocalTrack(next);
       ladder.release(this.level, this.currentTrack);
       const from = ladder.layers[this.level]!, to = ladder.layers[level]!;
       this.options.log(`${level > this.level ? 'down' : 'up'} from ${from.width}x${from.height} to ${to.width}x${to.height} (${why})`);

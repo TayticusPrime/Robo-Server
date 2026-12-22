@@ -164,10 +164,11 @@ The protocol is described in [signaling.md](signaling.md).
 | PEER-13 | ICE servers default to the session's list (broker plus local); a list passed to `PeerLink.open` replaces it. | Done |
 | PEER-17 | `iceTransportPolicy: "relay"` forces all traffic through TURN, for testing a TURN server. | Done |
 | PEER-14 | Automatic recovery of a dropped direct connection (ICE restart). | Planned |
-| PEER-15 | Peer link for Node.js robot-nodes using node-datachannel (`@roboserver/client-node`, `NodePeerLink`), protocol-compatible with the browser `PeerLink`. | Done (robot side) |
-| PEER-18 | A Node.js robot sends already-encoded H.264 frames without re-encoding, answering with the controller's offered H.264 payload type (constrained baseline preferred, packetization-mode 1). Frames before the first keyframe are skipped. | Done |
-| PEER-19 | Media sections a Node.js robot doesn't send are answered as inactive, so the controller doesn't wait for them (e.g. audio on a video-only robot). | Done |
+| PEER-15 | Peer link for Node.js robot-nodes using node-datachannel (`@roboserver/client-node`, `NodePeerLink`), protocol-compatible with the browser `PeerLink`. | Removed (2026-12-22): `@roboserver/client-node` dropped; Node robots use `PeerLink` with libwebrtc (PEER-21) |
+| PEER-18 | A Node.js robot sends already-encoded H.264 frames without re-encoding, answering with the controller's offered H.264 payload type (constrained baseline preferred, packetization-mode 1). Frames before the first keyframe are skipped. | Removed (2026-12-22): `@roboserver/client-node` dropped; Node robots use `PeerLink` with libwebrtc (PEER-21) |
+| PEER-19 | Media sections a Node.js robot doesn't send are answered as inactive, so the controller doesn't wait for them (e.g. audio on a video-only robot). | Removed (2026-12-22): `@roboserver/client-node` dropped; Node robots use `PeerLink` with libwebrtc (PEER-21) |
 | PEER-20 | Controller side of the peer link in Node.js. | Backlog |
+| PEER-22 | Data-channel messages carry an optional free-form topic (`send(data, { topic })`, `message` event `{ data, topic }`). Default topic `default` stays off the wire; `rpc/` and `sys/` are reserved and refused by `send()`; `sys/` messages aren't delivered to applications. | Done |
 | PEER-21 | `PeerLink` runs in Node.js with a browser-compatible WebRTC library (e.g. `@roamhq/wrtc`): `RTCPeerConnection` and `MediaStream` can be passed in, and signals are sent as plain objects (no `toJSON()` needed). | Done |
 | PEER-16 | Robot can add a kind of media the controller didn't originally ask for (needs the controller to re-offer). | Backlog |
 
@@ -186,7 +187,27 @@ The protocol is described in [signaling.md](signaling.md).
 | CFG-09 | Node file lookup order: explicit path, then `ROBOSERVER_CONFIG`, then `./roboserver.config.json`, then no file. A named file that's missing is an error. | Done |
 | CFG-10 | The broker command line accepts `--config`, and its flags override file values. | Done |
 | CFG-12 | A top-level `vars` object defines named string values that any string in the same file can use as `${name}`. Undefined names are validation errors; `$${` gives a literal `${`. | Done |
+| CFG-13 | A top-level `security` section (`enabled`, `insecureDev`, `requireTls`, `rulesFile`, `sessionTokenTtlSec`, `clockSkewSec`) is validated and resolved with defaults. Off by default. | Done |
 | CFG-11 | `iceServers` can be set in the `broker` section (handed out) and in `client`/`robot`/`control` (local additions), with `useBrokerIceServers` to opt out. URLs are checked for `stun:`/`turn:` schemes. | Done |
+
+## SEC: Security (`@roboserver/security`)
+
+Design and decisions: `ai/security-design.md` (not in the repository).
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| SEC-01 | Security is optional and off by default; with it off, behavior is unchanged. | Done (phase 1) |
+| SEC-02 | No specific CA or IAM in the package: `IdentityVerifier`/`CredentialSource` (identity) and `Authorizer` (access) are interfaces for adapters. `CompositeIdentityVerifier` accepts several credential types. | Done (interfaces) |
+| SEC-03 | Permission vocabulary: broker scope (`endpoint.register`, `robot.discover`, `robot.connect`, `session.observe`, `session.terminate`, `broker.admin`) and session scope (`video.receive`, `audio.receive`, `video.send`, `audio.send`, `data.read`, `data.write`). Custom permissions are namespaced; unknown ones are not granted. | Done |
+| SEC-04 | Resource names (`robot:<id>`, `robot:<id>/video:<track>`, `robot:<id>/data:<topic>`, …) and one wildcard rule (`*` matches any run of characters) used everywhere. Linear-time matching. | Done |
+| SEC-05 | `GrantSet` answers "allowed?" with default deny; grants with unknown constraints are ignored. | Done |
+| SEC-06 | Broker-signed session tokens (JWT, ES256 or Ed25519, `typ: roboserver-session+jwt`) carry session, robot, controller, principal, org, and grants. Verifiers pin the algorithms, and check type, issuer, audience, subject, session, expiry with clock skew, and the format version. | Done |
+| SEC-07 | Signing keys have IDs, can be rotated (old keys stay accepted), generated for development, or imported from and exported to JWK. | Done |
+| SEC-08 | `AllowAllAuthorizer` and `DenyAllAuthorizer`; insecure development identity (`DevIdentityVerifier`, `DevCredentialSource`) in `@roboserver/security/utilities`. | Done |
+| SEC-09 | Broker authentication: `auth.hello` challenge (single-use nonce, 60 s), credential on `register`, robots register with their principal ID, IAM decides `endpoint.register`, only the same principal takes over an ID, credential expiry (`4003`) and `auth.refresh`, register timeout (`4004`), optional TLS requirement (`4005`, client refuses `ws://`), downgrade protection, `/robots` closed. | Done (phase 2) |
+| SEC-12 | Development mode without CA or IAM: `security.insecureDev` (broker: `devBrokerSecurity()`; endpoints: `endpointSecurityFromConfig()`), with a startup warning. Session-token keys are real. | Done |
+| SEC-10 | Broker authorization: `robot.discover` filters `robots.list` and presence (batched, cached per `cacheTtlMs`, cleared on policy change and credential refresh); `robot.connect` decides and returns the session grants, optionally narrowed by `requested`; unseen robots look unknown; org isolation in the broker core (cross-org needs `crossOrg: true` from the IAM); the robot gets the controller's principal and grants; `robot.sessions` with `session.observe`. Generic `RuleAuthorizer` in `utilities`, from code or `security.rulesFile`. | Done (phase 3) |
+| SEC-11 | Session tokens issued with `session.request` and the `connect` result, verified by the robot before `acceptSession` (`TOKEN_INVALID` otherwise); renewed at 75% of their lifetime after a fresh IAM decision (rights only narrow), revoked (`revoked`) when no longer allowed, re-checked at once on policy change, re-sent after re-registration; `acceptSession` can narrow grants; `PeerLink` enforces them on the robot (outgoing tracks, incoming media, `data.write` per topic and `rpc/<method>`, `data.read` per topic), re-applied on renewal; the robot closes at token expiry (`token-expired`). | Done (phase 4) |
 
 ## EX: Examples
 

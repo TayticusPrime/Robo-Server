@@ -33,6 +33,16 @@ export const ErrorCode = {
   ConnectionClosed: 'CONNECTION_CLOSED',
   /** An unexpected failure on the remote side. */
   Internal: 'INTERNAL',
+  /** Security is enabled and the request carried no credential or token. */
+  AuthRequired: 'AUTH_REQUIRED',
+  /** The credential was rejected: unknown, expired, wrong signature, or replayed. */
+  AuthFailed: 'AUTH_FAILED',
+  /** Authenticated, but not allowed to do this. */
+  Forbidden: 'FORBIDDEN',
+  /** A session token is malformed, has a bad signature, or doesn't match the session. */
+  TokenInvalid: 'TOKEN_INVALID',
+  /** A session token has expired. */
+  TokenExpired: 'TOKEN_EXPIRED',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

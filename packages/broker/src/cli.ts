@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { loadConfig, resolveBrokerConfig, type BrokerConfig } from '@roboserver/config/node';
+import { loadConfig, resolveBrokerConfig, resolveSecurityConfig, type BrokerConfig } from '@roboserver/config/node';
 import { startBroker } from './broker.js';
+import { brokerSecurityFromConfig } from './security.js';
 
 const USAGE = `Usage: roboserver-broker [options]
 
@@ -49,7 +50,8 @@ try {
   const options = resolveBrokerConfig(loaded.config, overrides);
 
   console.log(loaded.path ? `[broker] config: ${loaded.path}` : '[broker] no config file, using defaults');
-  const broker = await startBroker(options);
+  const security = brokerSecurityFromConfig(resolveSecurityConfig(loaded.config), loaded.path);
+  const broker = await startBroker({ ...options, ...(security ? { security } : {}) });
 
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => {

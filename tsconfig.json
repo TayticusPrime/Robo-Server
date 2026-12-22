@@ -3,9 +3,9 @@
   "references": [
     { "path": "packages/protocol" },
     { "path": "packages/config" },
+    { "path": "packages/security" },
     { "path": "packages/broker" },
     { "path": "packages/client" },
-    { "path": "packages/client-node" },
     { "path": "examples/broker" },
     { "path": "examples/robot/pi" }
   ]
