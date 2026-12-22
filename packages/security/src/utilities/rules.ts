@@ -48,6 +48,11 @@ export interface Rule {
   effect: 'allow' | 'deny';
   /** Who the rule is about. Omit for everyone. */
   subjects?: RuleSubjects;
+  /**
+   * The role of the endpoint asking: "robot" or "control". Omit for both. Use it on
+   * `endpoint.register` rules, so e.g. people can only register as controllers.
+   */
+  roles?: ('robot' | 'control')[];
   /** Permission patterns, e.g. "robot.*". */
   permissions: string[];
   /**
@@ -150,11 +155,11 @@ export function parseRulePolicy(value: unknown): RulePolicy {
 
 function parseRule(value: unknown, path: string): Rule {
   if (!isRecord(value)) throw new RulePolicyError('must be an object', path);
-  const known = ['id', 'effect', 'subjects', 'permissions', 'resources', 'resourceLabels', 'crossOrg', 'grants', 'description'];
+  const known = ['id', 'effect', 'subjects', 'roles', 'permissions', 'resources', 'resourceLabels', 'crossOrg', 'grants', 'description'];
   for (const key of Object.keys(value)) {
     if (!known.includes(key)) throw new RulePolicyError(`unknown key "${key}"`, path);
   }
-  const { id, effect, subjects, permissions, resources, resourceLabels, crossOrg, grants } = value;
+  const { id, effect, subjects, roles, permissions, resources, resourceLabels, crossOrg, grants } = value;
   if (effect !== 'allow' && effect !== 'deny') throw new RulePolicyError('"effect" must be "allow" or "deny"', path);
   if (id !== undefined && typeof id !== 'string') throw new RulePolicyError('"id" must be a string', path);
   if (crossOrg !== undefined && typeof crossOrg !== 'boolean') throw new RulePolicyError('"crossOrg" must be true or false', path);
@@ -167,6 +172,11 @@ function parseRule(value: unknown, path: string): Rule {
   }
   if (id !== undefined) rule.id = id;
   if (subjects !== undefined) rule.subjects = parseSubjects(subjects, `${path}.subjects`);
+  if (roles !== undefined) {
+    const list = stringList(roles, `${path}.roles`, true);
+    for (const r of list) if (r !== 'robot' && r !== 'control') throw new RulePolicyError(`"${r}" is not a role ("robot" or "control")`, `${path}.roles`);
+    rule.roles = list as ('robot' | 'control')[];
+  }
   if (resources !== undefined) rule.resources = stringList(resources, `${path}.resources`, true);
   if (resourceLabels !== undefined) rule.resourceLabels = conditions(resourceLabels, `${path}.resourceLabels`);
   if (crossOrg !== undefined) rule.crossOrg = crossOrg;
@@ -222,6 +232,7 @@ function stringList(value: unknown, path: string, nonEmpty: boolean): string[] {
 function applies(rule: Rule, request: AccessRequest): boolean {
   const { principal } = request;
   if (rule.subjects && !subjectMatches(rule.subjects, principal)) return false;
+  if (rule.roles && !rule.roles.includes(request.context.role)) return false;
   if (!rule.permissions.some((p) => matchPattern(p, request.permission))) return false;
   if (rule.resources && !rule.resources.some((r) => matchPattern(fill(r, principal), request.resource))) return false;
   if (rule.resourceLabels && !holds(rule.resourceLabels, request.resourceAttributes?.labels ?? {})) return false;

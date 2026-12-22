@@ -3,6 +3,10 @@
   "vars": {
     "host": "35.255.170.155"
   },
+  "security": {
+    "enabled": true,
+    "insecureDev": true
+  },
   "robot": {
     "id": "pi-robot",
     "name": "Pi camera robot",

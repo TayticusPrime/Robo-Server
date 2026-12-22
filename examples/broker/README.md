@@ -96,7 +96,8 @@ On the robot and controller pages, after connecting, the terminal shows `ICE ser
 
 This is a prototype setup:
 
-- Security (authentication, access control, session tokens) is off in the example config. It can be turned on with development stand-ins for the CA and IAM: see the main [README, CA and IAM](../../README.md#ca-identity).
+- Security (authentication, access control, session tokens) is on, with development stand-ins: identities are taken on trust, and access follows [rules.json](rules.json). See the main [README, CA and IAM](../../README.md#ca-identity). Robots and controllers must use the same setting: their configs have `security` sections too.
+- No TLS: endpoints connect over plain `ws://` (`security.requireTls` is off).
 - The TURN password is one fixed, shared password.
 - Connections use plain `turn:` (no TLS).
 

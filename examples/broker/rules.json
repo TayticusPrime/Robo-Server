@@ -1,0 +1,37 @@
+{
+  "cacheTtlMs": 30000,
+  "rules": [
+    {
+      "id": "robots-register",
+      "description": "Devices may register as robots (under their own ID: the broker requires that).",
+      "effect": "allow",
+      "subjects": { "kinds": ["device"] },
+      "roles": ["robot"],
+      "permissions": ["endpoint.register"],
+      "resources": ["endpoint:{principal}"]
+    },
+    {
+      "id": "people-register",
+      "description": "People may connect to the broker as controllers, never as robots. Seeing and using robots needs the rules below.",
+      "effect": "allow",
+      "subjects": { "kinds": ["user"] },
+      "roles": ["control"],
+      "permissions": ["endpoint.register"]
+    },
+    {
+      "id": "operators",
+      "description": "Full control of every robot: video, audio, and every data topic. \"Controller\" is the page's default name.",
+      "effect": "allow",
+      "subjects": { "ids": ["user:Controller", "user:Alice"] },
+      "permissions": ["robot.discover", "robot.connect", "session.observe"]
+    },
+    {
+      "id": "viewers",
+      "description": "May watch every robot, but not send it anything.",
+      "effect": "allow",
+      "subjects": { "ids": ["user:Bob"] },
+      "permissions": ["robot.discover", "robot.connect"],
+      "grants": [{ "permission": "video.receive", "resource": "robot:{robot}/video:*" }]
+    }
+  ]
+}

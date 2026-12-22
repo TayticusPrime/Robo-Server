@@ -151,9 +151,9 @@ Protocol details: [signaling.md, Authentication](signaling.md#authentication-sec
 {
   "cacheTtlMs": 30000,
   "rules": [
-    { "id": "robots-register", "effect": "allow", "subjects": { "kinds": ["device"] },
+    { "id": "robots-register", "effect": "allow", "subjects": { "kinds": ["device"] }, "roles": ["robot"],
       "permissions": ["endpoint.register"], "resources": ["endpoint:{principal}"] },
-    { "id": "users-register", "effect": "allow", "subjects": { "kinds": ["user"] },
+    { "id": "users-register", "effect": "allow", "subjects": { "kinds": ["user"] }, "roles": ["control"],
       "permissions": ["endpoint.register"] },
     { "id": "operators", "effect": "allow", "subjects": { "attributes": { "roles": "operator" } },
       "permissions": ["robot.discover", "robot.connect", "session.observe"], "resources": ["robot:*"] },
@@ -169,6 +169,7 @@ Protocol details: [signaling.md, Authentication](signaling.md#authentication-sec
 
 - **A rule applies** when all its conditions match:
   - `subjects`: `ids` (patterns), `kinds`, `orgs` (patterns), `attributes` (the principal's attribute, a string or a list, contains a matching value). Omit for everyone.
+  - `roles`: `robot` and/or `control`, the role of the endpoint asking. Use it on `endpoint.register` rules so that, for example, people can only register as controllers.
   - `permissions`: patterns, required.
   - `resources`: patterns; omit for any. `{principal}` and `{org}` are filled in from the principal.
   - `resourceLabels`: conditions on the robot's labels.
@@ -178,7 +179,7 @@ Protocol details: [signaling.md, Authentication](signaling.md#authentication-sec
 - **Malformed files are refused** with the path of the problem, e.g. `rules[2].permissions: must not be empty`. Unknown keys are errors, so typos don't silently widen access.
 
 Use it:
-- **From config:** `"security": { "enabled": true, "insecureDev": true, "rulesFile": "rules.json" }` (relative to the config file). Development identities plus real rules: a dev identity can carry `org` and `attributes` to try policies out.
+- **From config:** `"security": { "enabled": true, "insecureDev": true, "rulesFile": "rules.json" }` (relative to the config file); the examples ship [one](../examples/broker/rules.json). Development identities plus real rules: a dev identity can carry `org` and `attributes` to try policies out.
 - **In code:** `new RuleAuthorizer(policy)`, or `loadRuleAuthorizer(path)` from `@roboserver/broker`; `update(policy)` swaps the policy at runtime and clears the broker's cache.
 
 ## Permissions and resources

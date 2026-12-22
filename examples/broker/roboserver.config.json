@@ -3,6 +3,11 @@
   "vars": {
     "host": "35.255.170.155"
   },
+  "security": {
+    "enabled": true,
+    "insecureDev": true,
+    "rulesFile": "rules.json"
+  },
   "broker": {
     "port": 8080,
     "heartbeatIntervalMs": 10000,

@@ -326,11 +326,13 @@ More detail, including the security status: [examples/broker/README.md](examples
 
 The CA decides *who* an endpoint is ([Security](#security) step 1). RoboServer has no CA of its own, so the example uses an **insecure development stand-in**: the broker believes whatever identity an endpoint claims. The robot claims its ID (e.g. `pi-robot`), and the controller page claims `user:<name>` from its name field.
 
-Security is off in the example configs. To turn it on with the stand-in, add the same section to the broker's config and to each robot's and controller's config:
+The example configs (broker, both robots, and the controller page) all turn security on with this stand-in:
 
 ```json
 "security": { "enabled": true, "insecureDev": true }
 ```
+
+The broker's config also names a rule file (see [IAM](#iam-access-control) below). To run the example without security, remove the `security` section from **all** of the config files.
 
 - The broker logs a warning at startup. Anyone can claim any identity, so **never use this in production**.
 - Session tokens are still really signed and verified. The broker makes a new signing key at each start, so sessions don't survive a broker restart.
@@ -341,29 +343,35 @@ Security is off in the example configs. To turn it on with the stand-in, add the
 
 #### IAM (access control)
 
-The IAM decides *what* each identity may do ([Security](#security) step 2). With `insecureDev` alone, the stand-in **allows everything**: every controller sees every robot and gets every right, so the session tokens are issued and enforced but never deny anything.
-
-To try real policies without an IAM, point the broker at a rule file, relative to the config file:
+The IAM decides *what* each identity may do ([Security](#security) step 2). Without an IAM, the example uses RoboServer's generic **rule-file authorizer**, which the broker's config points at (relative to the config file):
 
 ```json
 "security": { "enabled": true, "insecureDev": true, "rulesFile": "rules.json" }
 ```
 
-For example, this lets robots register, lets anyone register as a controller, gives `user:Alice` full control of every robot, and lets `user:Bob` watch video but not drive:
+[examples/broker/rules.json](examples/broker/rules.json) says:
 
-```json
-{
-  "rules": [
-    { "effect": "allow", "subjects": { "kinds": ["device"] }, "permissions": ["endpoint.register"], "resources": ["endpoint:{principal}"] },
-    { "effect": "allow", "subjects": { "kinds": ["user"] }, "permissions": ["endpoint.register"] },
-    { "effect": "allow", "subjects": { "ids": ["user:Alice"] }, "permissions": ["robot.discover", "robot.connect"] },
-    { "effect": "allow", "subjects": { "ids": ["user:Bob"] }, "permissions": ["robot.discover", "robot.connect"],
-      "grants": [{ "permission": "video.receive", "resource": "robot:{robot}/video:*" }] }
-  ]
-}
-```
+- **Robots** (identity kind `device`) may register, as robots only.
+- **People** (kind `user`) may connect to the broker, as controllers only.
+- **`Controller`** (the controller page's default name) and **`Alice`** get full control of every robot.
+- **`Bob`** may watch every robot's video, but not send it anything.
+- **Anyone else** sees no robots at all.
 
-Connected as Bob, the controller page shows `Granted: video.receive …`; messages it sends are dropped by the robot, and the robot logs why. Deny rules win over allow rules, anything not allowed is denied, and a malformed file is refused at startup. The rule format is described in [docs/security.md, The rule-file authorizer](docs/security.md#the-rule-file-authorizer).
+To try it, change the **Name** field on the controller page before connecting to the broker:
+
+| Name | Result |
+| --- | --- |
+| `Controller` or `Alice` | Sees the robots, gets video, and messages are echoed. The terminal shows `Granted: * robot:pi-robot/*`. |
+| `Bob` | Sees the robots and gets video. Messages are dropped by the robot: the page warns, and the robot logs `dropped: no data.write on robot:pi-robot/data:default`. |
+| anything else, e.g. `Carol` | The robot list stays empty. To Carol, the robots don't exist. |
+
+Notes:
+- Names are case-sensitive: `alice` is not `Alice`.
+- After editing `rules.json`, restart the broker; it doesn't watch the file.
+- With the stand-in identity, anyone can type "Alice". This shows that access control and robot-side enforcement work; stopping impostors is the CA's job.
+- Without `rulesFile`, `insecureDev` **allows everything**: tokens are issued and enforced but never deny anything.
+
+Deny rules win over allow rules, anything not allowed is denied, and a malformed file is refused at startup. The rule format is described in [docs/security.md, The rule-file authorizer](docs/security.md#the-rule-file-authorizer).
 
 **A real IAM** plugs in as an `Authorizer` adapter: one `decide()` method that answers questions like "may `user:alice` do `robot.connect` on `robot:pi-7`, and with which rights?". The broker caches decisions, filters discovery in batches, renews session tokens through it, and re-checks all sessions when the IAM signals a policy change.
 

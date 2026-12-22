@@ -3,6 +3,10 @@
   "vars": {
     "host": "35.255.170.155"
   },
+  "security": {
+    "enabled": true,
+    "insecureDev": true
+  },
   "robot": {
     "id": "robot-1",
     "name": "PC robot",
